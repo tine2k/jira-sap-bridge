@@ -56,9 +56,10 @@ function plainLines(text: string): string[] {
   return text.replace(ANSI, "").split("\n");
 }
 
-test("renders the greeting, day rows, total, and warnings", () => {
+test("renders the day rows, total, and warnings", () => {
   const text = renderSummary(preview(), { color: false });
-  assert.match(text, /Hi Anna/);
+  assert.doesNotMatch(text, /Hi Anna/);
+  assert.doesNotMatch(text, /Muster-Lang Anna/);
   assert.match(text, /November 2026/);
   assert.match(text, /Mon 02 Nov/);
   assert.match(text, /Tue 03 Nov/);

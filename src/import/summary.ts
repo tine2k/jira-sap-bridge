@@ -105,9 +105,7 @@ export function renderSummary(preview: Preview, options: RenderSummaryOptions = 
     `${colors.bold(`\u{1F5D3}  ${formatMonthLabel(preview.range)}`)}  ${colors.dim(
       `${preview.range.from} - ${preview.range.to}`,
     )}`,
-    `${colors.cyan(`Hi ${preview.firstName} \u{1F44B}`)}  ${colors.dim(
-      `(${preview.person})`,
-    )}  \u00B7  ${preview.entryCount} entries across ${dayCount} ${dayWord}  \u00B7  ${colors.bold(
+    `${preview.entryCount} entries across ${dayCount} ${dayWord}  \u00B7  ${colors.bold(
       `${preview.totalHours} h total`,
     )}`,
   ];

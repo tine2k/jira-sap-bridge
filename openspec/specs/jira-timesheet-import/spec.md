@@ -61,7 +61,7 @@ The tool SHALL search the configured export directory for CSV files named `User_
 
 ### Requirement: Person identity from the export
 
-The tool SHALL derive the person's name from the filename segment before the date range, SHALL treat the last whitespace-separated token as the first name, and SHALL address the user by it. The tool SHALL greet the user by that first name on startup, directly after the intro and before the export picker, using the export file proposed as the default; when no export file exists, no greeting SHALL be shown. The preview SHALL also address the user by it. When the CSV `Full name` value differs from the filename name, the tool SHALL warn.
+The tool SHALL derive the person's name from the filename segment before the date range, SHALL treat the last whitespace-separated token as the first name, and SHALL address the user by it. The tool SHALL greet the user by that first name on startup, directly after the intro and before the export picker, using the export file proposed as the default; when no export file exists, no greeting SHALL be shown. When the CSV `Full name` value differs from the filename name, the tool SHALL warn.
 
 #### Scenario: Greeting uses the first name
 
@@ -77,6 +77,11 @@ The tool SHALL derive the person's name from the filename segment before the dat
 
 - **WHEN** the tool starts and no export file is offered
 - **THEN** no greeting is shown and the download prompt is reported instead
+
+#### Scenario: Preview does not repeat the identity
+
+- **WHEN** the preview summary is rendered after an export is chosen
+- **THEN** the summary header shows neither the `Hi <first name>` greeting nor the person's name
 
 #### Scenario: Filename and CSV name disagree
 
@@ -147,7 +152,7 @@ The tool SHALL group entries by calendar work date, SHALL sum their `Hours`, SHA
 
 ### Requirement: Preview summary
 
-Before any SAP interaction, the tool SHALL display a per-day table containing the date and weekday, summed hours, entry count, and aggregated description, together with the selected month, the person, total hours, and the number of days with entries. The table SHALL start with a blank spanning row containing a left-aligned, colored `Week <ISO week number>` title for the first day and repeat it at each week change. Week titles SHALL draw no horizontal rule and never appear after the last day.
+Before any SAP interaction, the tool SHALL display a per-day table containing the date and weekday, summed hours, entry count, and aggregated description, together with the selected month, total hours, and the number of days with entries. The table SHALL start with a blank spanning row containing a left-aligned, colored `Week <ISO week number>` title for the first day and repeat it at each week change. Week titles SHALL draw no horizontal rule and never appear after the last day.
 
 #### Scenario: Summary reflects the export
 

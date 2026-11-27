@@ -1,7 +1,6 @@
 import { parseCalendarDate } from "../date.ts";
 import { aggregateDays, type DayEntry } from "./aggregate.ts";
 import { parsePeriod } from "./fields.ts";
-import { firstNameFromName } from "./filename.ts";
 import type { RawRow, RowWarning } from "./types.ts";
 import type { MonthRange } from "../import/month.ts";
 
@@ -24,8 +23,6 @@ export interface PreviewWarning {
 
 export interface Preview {
   range: MonthRange;
-  person: string;
-  firstName: string;
   days: DayEntry[];
   totalMinutes: number;
   totalHours: string;
@@ -180,8 +177,6 @@ export function buildPreview(input: PreviewInput): Preview {
 
   return {
     range,
-    person: filenameName,
-    firstName: firstNameFromName(filenameName),
     days,
     totalMinutes,
     totalHours: formatHoursFromMinutes(totalMinutes),

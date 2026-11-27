@@ -73,7 +73,7 @@ $ JIRA_EXPORT_DIR=csv-sample npm run import
 │
 ◇  Read 8 entries.
 🗓  November 2026  2026-11-01 - 2026-11-30
-Hi Anna 👋  (Muster-Lang Anna)  ·  8 entries across 2 days  ·  16 h total
+8 entries across 2 days  ·  16 h total
 ...
 ◇  Compare with SAP? Yes
 │
