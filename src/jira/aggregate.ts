@@ -66,7 +66,7 @@ function buildNote(items: DayItem[]): { note: string; truncatedKeys: string[] } 
 /**
  * Groups rows by calendar work date, sums minutes, then groups each day by
  * issue key. Descriptions for one key are joined with ", ", and keys with "; "
- * in first-seen order. Empty descriptions fall back to the issue summary.
+ * in first-seen order. An entry without a description contributes only its key.
  */
 export function aggregateDays(rows: RawRow[]): DayEntry[] {
   const byDate = new Map<string, { minutes: number; entryCount: number; keys: Map<string, string[]> }>();
@@ -81,8 +81,7 @@ export function aggregateDays(rows: RawRow[]): DayEntry[] {
     day.minutes += row.minutes;
     day.entryCount += 1;
 
-    const description =
-      row.description.trim().length > 0 ? row.description.trim() : row.issueSummary.trim();
+    const description = row.description.trim();
     const descriptions = day.keys.get(row.issueKey);
     if (descriptions === undefined) {
       day.keys.set(row.issueKey, description.length > 0 ? [description] : []);

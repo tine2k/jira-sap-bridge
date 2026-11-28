@@ -2,138 +2,143 @@
 
 ## Purpose
 
-Turns a monthly Jira CSV export into a reviewed, per-day picture of worked hours so the user can confirm what will be recorded before anything is sent to SAP.
+Reads a month of Tempo worklogs from Jira and turns them into a reviewed, per-day picture of worked hours so the user can confirm what will be recorded before anything is sent to SAP.
 
 ## Requirements
 
-### Requirement: Reporting month selection
+### Requirement: Reporting month determination
 
-The tool SHALL begin by searching the export directory for matching exports and SHALL offer the matching export files, one option per file, each shown as the name of its calendar month followed by the filename in brackets. Only files that match the export pattern and span one full calendar month SHALL be offered. The tool SHALL propose a default file: the export for the previous month on calendar days 1–10 and the export for the current month on days 11–31, when that file exists; otherwise the most recent export file. The user SHALL be able to choose a different offered file before continuing.
-
-#### Scenario: Only exported months are offered
-
-- **WHEN** exports exist for two months in the export directory
-- **THEN** the picker lists exactly those two exports, each as `<Month YYYY> (<filename>)`, and no other months
+The tool SHALL determine the month to process from the current calendar day and SHALL NOT offer a list of months or files to choose from. Calendar days 1–10 SHALL select the previous calendar month; days 11–31 SHALL select the current calendar month. When the previous month crosses a year boundary, the tool SHALL select December of the preceding year.
 
 #### Scenario: Default at the start of a month
 
-- **WHEN** the tool starts on a calendar day between 1 and 10 and the previous month has a matching export
-- **THEN** the export file for the previous month is proposed as the default
+- **WHEN** the tool starts on a calendar day between 1 and 10
+- **THEN** the previous calendar month is selected for processing
 
 #### Scenario: Default later in a month
 
-- **WHEN** the tool starts on a calendar day between 11 and 31 and the current month has a matching export
-- **THEN** the export file for the current month is proposed as the default
+- **WHEN** the tool starts on a calendar day between 11 and 31
+- **THEN** the current calendar month is selected for processing
 
-#### Scenario: Date-based default has no export
+#### Scenario: Selecting across a year boundary
 
-- **WHEN** the date-based default month has no matching export but other months do
-- **THEN** the most recent export file is proposed as the default
+- **WHEN** the tool starts on 2027-01-05
+- **THEN** December 2026 is selected for processing
 
-#### Scenario: User chooses another month
+#### Scenario: No month list is offered
 
-- **WHEN** the user selects an offered file other than the proposed default
-- **THEN** discovery and parsing use the first through last calendar day of the month that file's name covers
+- **WHEN** the tool starts
+- **THEN** no list of months or files is shown and the month follows only from the calendar day
 
-### Requirement: Export file discovery
+### Requirement: Confirmation before Jira access
 
-The tool SHALL search the configured export directory for CSV files named `User_ <Name>_<YYYY-MM-DD>_<YYYY-MM-DD>.csv`, where the two dates are the first and last calendar day of the same month. Files that do not match this pattern SHALL be ignored. The tool SHALL derive the offered export files from the matching files before asking the user to choose.
+The tool SHALL ask the user to confirm the selected month, showing the month name and the first and last calendar day of its range, before sending any request to Jira. The confirmation SHALL default to proceeding. Declining or cancelling SHALL end the run without a Jira request.
 
-#### Scenario: Exactly one export matches
+#### Scenario: Month confirmed
 
-- **WHEN** exactly one file in the directory matches the pattern
-- **THEN** the tool offers that single file and the picker shows its filename
+- **WHEN** the tool shows the selected month and the user confirms
+- **THEN** the tool reads that month from Jira
 
-#### Scenario: Several exports match
+#### Scenario: Month declined
 
-- **WHEN** more than one file in the directory matches the pattern
-- **THEN** the tool lists every candidate filename and requires an explicit selection before continuing
+- **WHEN** the tool shows the selected month and the user declines
+- **THEN** the tool exits without sending a request to Jira
 
-#### Scenario: No export matches
+#### Scenario: Confirmation cancelled
 
-- **WHEN** no file in the export directory matches the pattern
-- **THEN** the tool reports the searched directory, asks the user to download the monthly export from Tempo/Jira, and produces no preview
+- **WHEN** the user cancels the confirmation
+- **THEN** the tool exits with the cancel status and sends no request to Jira
 
-#### Scenario: Non-matching files are ignored
+#### Scenario: No request before confirmation
 
-- **WHEN** the directory contains files whose names do not follow the pattern or whose dates do not span one full calendar month
-- **THEN** those files are not offered
+- **WHEN** the tool is waiting for the month confirmation
+- **THEN** it has sent no request to Jira
 
-### Requirement: Person identity from the export
+### Requirement: Jira connection and authentication
 
-The tool SHALL derive the person's name from the filename segment before the date range, SHALL treat the last whitespace-separated token as the first name, and SHALL address the user by it. The tool SHALL greet the user by that first name on startup, directly after the intro and before the export picker, using the export file proposed as the default; when no export file exists, no greeting SHALL be shown. When the CSV `Full name` value differs from the filename name, the tool SHALL warn.
+The tool SHALL read the Jira base URL from `JIRA_HOST` and a personal access token from `JIRA_PAT`, and SHALL send the token as `Authorization: Bearer` on every Jira request. When either value is missing, the tool SHALL fail before any request, name the missing setting, and exit non-zero.
 
-#### Scenario: Greeting uses the first name
+#### Scenario: Token is sent as a bearer token
 
-- **WHEN** the filename contains `Muster-Lang Anna` before the date range
-- **THEN** the tool addresses the user as `Anna`
+- **WHEN** the tool sends a Jira request
+- **THEN** the request carries the token from `JIRA_PAT` in the `Authorization: Bearer` header
 
-#### Scenario: Greeting on startup
+#### Scenario: Token is missing
 
-- **WHEN** the tool starts and at least one export file is offered
-- **THEN** the greeting `Hi <first name>` is shown before the export picker, using the first name from the proposed default export
+- **WHEN** `JIRA_PAT` is absent or blank
+- **THEN** the tool names `JIRA_PAT`, exits non-zero, and sends no request
 
-#### Scenario: No greeting without an export
+#### Scenario: Host is missing
 
-- **WHEN** the tool starts and no export file is offered
-- **THEN** no greeting is shown and the download prompt is reported instead
+- **WHEN** `JIRA_HOST` is absent or blank
+- **THEN** the tool names `JIRA_HOST`, exits non-zero, and sends no request
 
-#### Scenario: Preview does not repeat the identity
+#### Scenario: No interactive login
 
-- **WHEN** the preview summary is rendered after an export is chosen
-- **THEN** the summary header shows neither the `Hi <first name>` greeting nor the person's name
+- **WHEN** the tool reads Jira
+- **THEN** it never opens a browser or prompts for credentials and relies only on `JIRA_PAT`
 
-#### Scenario: Filename and CSV name disagree
+### Requirement: Tempo worklog read
 
-- **WHEN** the filename name and the CSV `Full name` value differ
-- **THEN** the preview includes a warning naming both values
+The tool SHALL read the confirmed month's worklogs from the Tempo timesheets endpoint for the owner of `JIRA_PAT`, restricted to the first through last day of the month. It SHALL map each worklog to one entry carrying its issue key, description, calendar work date, and duration in minutes, and SHALL derive the authenticated user's identity from Jira.
 
-### Requirement: Jira CSV parsing
+#### Scenario: Worklogs are returned
 
-The tool SHALL parse the export as comma-separated data and SHALL support CRLF line endings, an optional byte-order mark, quoted fields, embedded commas, and doubled quotes. It SHALL ignore rows in which `Issue Key`, `Work date`, and `Hours` are all empty.
+- **WHEN** the month holds three worklogs
+- **THEN** the preview receives three entries with issue key, description, work date, and minutes
 
-#### Scenario: Quoted values are preserved
+#### Scenario: Empty month
 
-- **WHEN** a field contains a comma or a doubled quote inside quotes
-- **THEN** the parsed value keeps the comma or a single quote character
+- **WHEN** the month holds no worklogs
+- **THEN** the preview receives no entries
 
-#### Scenario: Trailing blank rows are ignored
+#### Scenario: Work date comes from the worklog
 
-- **WHEN** the export contains comma-only rows after the last entry
-- **THEN** those rows produce no day entries and no warnings
+- **WHEN** a worklog was entered on one day for work on another day
+- **THEN** the entry uses the worklog's own work date
 
-#### Scenario: Required columns are missing
+#### Scenario: Duration is converted to minutes
 
-- **WHEN** the header lacks `Issue Key`, `Hours`, or `Work date`
-- **THEN** the tool reports the missing column and produces no preview
+- **WHEN** a worklog records 5400 seconds
+- **THEN** the entry carries 90 minutes
 
-### Requirement: Work date and hours interpretation
+#### Scenario: Empty comment
 
-The tool SHALL read `Work date` as either a month-first `M/D/YY` date or an ISO `YYYY-MM-DD` date, each with an optional `H:mm` time. For the month-first form it SHALL resolve month/day order against the selected month and the `Period` column. The ISO form is unambiguous and SHALL be used as written. The tool SHALL read `Hours` as a positive decimal number. A row with an unparseable date or non-positive hours SHALL be reported and excluded.
+- **WHEN** a worklog has an empty comment
+- **THEN** its entry has an empty description
 
-#### Scenario: Month-first date is parsed
+### Requirement: Worklog read failure
 
-- **WHEN** `Work date` is `11/2/26 0:00` for a November 2026 export
-- **THEN** the entry is assigned to 2026-11-02
+The tool SHALL report a rejected token as an authentication failure naming `JIRA_PAT` and Tempo access, report any other non-2xx response with its status and response body, and report a transport failure with its message. In every case it SHALL exit non-zero, show no preview, and send no write request.
 
-#### Scenario: ISO date is parsed
+#### Scenario: Token rejected
 
-- **WHEN** `Work date` is `2026-11-26 00:00` for a November 2026 export
-- **THEN** the entry is assigned to 2026-11-26 and no warning is produced
+- **WHEN** Jira answers 401 for a request
+- **THEN** the tool reports that the personal access token was rejected and exits non-zero
 
-#### Scenario: Ambiguous date is resolved by context
+#### Scenario: Permission missing
 
-- **WHEN** a month-first date could be read as either month-first or day-first
-- **THEN** the reading that falls inside the selected month and matches `Period` is used
+- **WHEN** Jira answers 403 for a request
+- **THEN** the tool reports that the token lacks access to the worklogs and exits non-zero
 
-#### Scenario: Invalid row is excluded
+#### Scenario: Server error
 
-- **WHEN** a row has an unparseable `Work date` or a zero or negative `Hours`
-- **THEN** the tool warns about that row and leaves it out of the aggregation
+- **WHEN** Jira answers a non-2xx status other than 401 or 403
+- **THEN** the tool reports the status and response body and exits non-zero
 
-### Requirement: Daily aggregation
+#### Scenario: Network failure
 
-The tool SHALL group entries by calendar work date, SHALL sum their `Hours`, SHALL group the day's entries by `Issue Key`, and SHALL build the description as `KEY: description, description; KEY2: description`. When `Work Description` is empty, the tool SHALL use `Issue summary` for that entry.
+- **WHEN** the request fails before a response arrives
+- **THEN** the tool reports the failure message and exits non-zero
+
+#### Scenario: No preview after a failed read
+
+- **WHEN** the worklog read fails
+- **THEN** the tool shows no preview and sends no request to SAP
+
+### Requirement: Daily aggregation by work date
+
+The tool SHALL group entries by calendar work date, SHALL sum their durations, SHALL group the day's entries by issue key, and SHALL build the note as `KEY: description, description; KEY2: description`. An entry with an empty description SHALL contribute only its issue key to the note.
 
 #### Scenario: Several entries on one day are summed
 
@@ -142,26 +147,26 @@ The tool SHALL group entries by calendar work date, SHALL sum their `Hours`, SHA
 
 #### Scenario: Repeated issue key is merged
 
-- **WHEN** the same `Issue Key` appears twice on one day with different descriptions
+- **WHEN** the same issue key appears twice on one day with different descriptions
 - **THEN** the key appears once and its descriptions are joined with a comma
 
-#### Scenario: Empty description falls back to summary
+#### Scenario: Empty description contributes only the key
 
-- **WHEN** an entry has an empty `Work Description`
-- **THEN** the aggregated description uses the row's `Issue summary`
+- **WHEN** an entry has an empty description
+- **THEN** its note segment contains the issue key without a description
 
-### Requirement: Preview summary
+### Requirement: Monthly preview summary
 
 Before any SAP interaction, the tool SHALL display a per-day table containing the date and weekday, summed hours, entry count, and aggregated description, together with the selected month, total hours, and the number of days with entries. The table SHALL start with a blank spanning row containing a left-aligned, colored `Week <ISO week number>` title for the first day and repeat it at each week change. Week titles SHALL draw no horizontal rule and never appear after the last day.
 
-#### Scenario: Summary reflects the export
+#### Scenario: Summary reflects the worklogs
 
-- **WHEN** a November 2026 export contains eight entries over two days totalling sixteen hours
+- **WHEN** November 2026 holds eight worklogs over two days totalling sixteen hours
 - **THEN** the preview shows two day rows, sixteen total hours, and eight total entries
 
-#### Scenario: Export has no data rows
+#### Scenario: The month has no worklogs
 
-- **WHEN** the export parses to zero data rows
+- **WHEN** the month read returns zero worklogs
 - **THEN** the tool reports that no hours were found and shows no day table
 
 #### Scenario: A new calendar week starts
@@ -189,9 +194,9 @@ Before any SAP interaction, the tool SHALL display a per-day table containing th
 - **WHEN** consecutive displayed day rows are Friday 2027-01-01 and Monday 2027-01-04
 - **THEN** the title before the Friday row is `Week 53` and the title before the Monday row is `Week 1`
 
-### Requirement: Preview warnings
+### Requirement: Monthly preview warnings
 
-The preview SHALL warn about weekend entries, days above twelve hours, days above twenty-four hours, work dates outside the selected month, identity mismatch, period mismatch, and description truncation.
+The preview SHALL warn about weekend entries, days above twelve hours, days above twenty-four hours, and description truncation.
 
 #### Scenario: Weekend entry
 
@@ -213,14 +218,28 @@ The preview SHALL warn about weekend entries, days above twelve hours, days abov
 - **WHEN** an aggregated description exceeds the SAP note length limit
 - **THEN** the preview truncates it and states which issue keys were affected
 
-#### Scenario: Date outside the selected month
+### Requirement: Read-only behaviour
 
-- **WHEN** a parsed work date falls outside the selected month
-- **THEN** the preview warns and excludes it from the month total
+The tool SHALL send no SAP request before the user confirms the comparison. It SHALL send only read requests to Jira and SHALL never create, update, or delete a Tempo worklog. Unless the user confirms the apply step, it SHALL create, update, and delete no SAP entry.
+
+#### Scenario: No SAP traffic
+
+- **WHEN** the preview completes and the user has not confirmed the comparison
+- **THEN** no SAP request has been made and no time entry has been created, updated, or deleted
+
+#### Scenario: Jira is only read
+
+- **WHEN** the preview, comparison, apply, and reconciliation complete
+- **THEN** every request sent to Jira was a read and no worklog was created, updated, or deleted
+
+#### Scenario: Preview and comparison only
+
+- **WHEN** the comparison completes and the user declines or cancels the apply step
+- **THEN** no time entry has been created, updated, or deleted
 
 ### Requirement: SAP hours comparison
 
-After the preview, the tool SHALL ask whether to continue to SAP. On confirmation it SHALL authenticate through the existing browser session flow, read the `EMPLOYEE_ID` entries for the first through last day of the selected export month, keep the per-day entries, and print the hours SAP records, the hours the import would insert, and both entry counts. Declining SHALL keep the preview-only exit and send no SAP request.
+After the preview, the tool SHALL ask whether to continue to SAP. On confirmation it SHALL authenticate through the existing browser session flow, read the `EMPLOYEE_ID` entries for the first through last day of the selected month, keep the per-day entries, and print the hours SAP records, the hours the import would insert, and both entry counts. Declining SHALL keep the preview-only exit and send no SAP request.
 
 #### Scenario: User declines the comparison
 
@@ -255,25 +274,6 @@ After the preview, the tool SHALL ask whether to continue to SAP. On confirmatio
 #### Scenario: Nothing is written
 
 - **WHEN** the comparison completes and the user has not confirmed the apply step
-- **THEN** no time entry has been created, updated, or deleted
-
-### Requirement: Read-only preview
-
-The tool SHALL NOT modify the export file. It SHALL send no SAP request before the user confirms the comparison. Unless the user confirms the apply step, it SHALL create, update, and delete no SAP entry.
-
-#### Scenario: No SAP traffic
-
-- **WHEN** the preview completes and the user has not confirmed the comparison
-- **THEN** no SAP request has been made and no time entry has been created, updated, or deleted
-
-#### Scenario: Export is untouched
-
-- **WHEN** the preview, comparison, apply, and reconciliation complete
-- **THEN** the export file content is unchanged
-
-#### Scenario: Preview and comparison only
-
-- **WHEN** the comparison completes and the user declines or cancels the apply step
 - **THEN** no time entry has been created, updated, or deleted
 
 ### Requirement: Apply preview hours to SAP
@@ -352,40 +352,26 @@ The tool SHALL accept a `--dry-run` option for `npm run import` and SHALL offer 
 - **WHEN** the dry run completes
 - **THEN** every SAP request made during the run was a read and no entry was created, updated, or deleted
 
-### Requirement: Post-apply reconciliation
+### Requirement: Post-apply reconciliation against the preview
 
-After the apply or dry run finishes, the tool SHALL re-read the selected month from SAP, sum the recorded hours, and compare that total with the CSV total hours. It SHALL report both totals and their difference, and SHALL report whether the totals match.
+After the apply or dry run finishes, the tool SHALL re-read the selected month from SAP, sum the recorded hours, and compare that total with the import's total hours. It SHALL report both totals and their difference, and SHALL report whether the totals match.
 
-#### Scenario: Applied total matches the CSV
+#### Scenario: Applied total matches the preview
 
-- **WHEN** the apply created every missing day and SAP now records the CSV total
+- **WHEN** the apply created every missing day and SAP now records the preview total
 - **THEN** the reconciliation reports both totals as equal
 
 #### Scenario: Skipped days leave a shortfall
 
 - **WHEN** days were skipped because SAP already held entries with different hours
-- **THEN** the reconciliation reports the SAP total, the CSV total, and the difference
+- **THEN** the reconciliation reports the SAP total, the preview total, and the difference
 
 #### Scenario: Dry run reports the unchanged SAP total
 
 - **WHEN** the dry run completes
-- **THEN** the reconciliation reports the current SAP total and the CSV total without claiming that SAP changed
+- **THEN** the reconciliation reports the current SAP total and the preview total without claiming that SAP changed
 
 #### Scenario: Reconciliation read rejected
 
 - **WHEN** SAP rejects the reconciliation read with a non-2xx status
 - **THEN** the tool reports the status and SAP error body and exits non-zero
-
-### Requirement: Export directory configuration
-
-The tool SHALL read the export directory from `JIRA_EXPORT_DIR`, SHALL default to the user's Downloads folder, and SHALL expand a leading `~`. Discovery SHALL run against this directory before any file is offered.
-
-#### Scenario: Default directory
-
-- **WHEN** `JIRA_EXPORT_DIR` is unset
-- **THEN** the tool searches the user's Downloads folder first
-
-#### Scenario: Configured directory
-
-- **WHEN** `JIRA_EXPORT_DIR` is set to another directory
-- **THEN** the tool searches only that directory

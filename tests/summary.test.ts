@@ -11,14 +11,9 @@ const ANSI = /\u001b\[[0-9;]*m/g;
 function row(overrides: Partial<RawRow> = {}): RawRow {
   return {
     issueKey: "DEMO-1",
-    issueSummary: "Summary",
     description: "Daily",
     workDate: "2026-11-02",
     minutes: 180,
-    fullName: "Muster-Lang Anna",
-    period: "1126",
-    line: 2,
-    outsideSelectedMonth: false,
     ...overrides,
   };
 }
@@ -26,7 +21,6 @@ function row(overrides: Partial<RawRow> = {}): RawRow {
 function preview() {
   return buildPreview({
     range: RANGE,
-    filenameName: "Muster-Lang Anna",
     rows: [
       row({ issueKey: "DEMO-1", workDate: "2026-11-02", minutes: 180 }),
       row({ issueKey: "DEMO-2", workDate: "2026-11-02", minutes: 60 }),
@@ -42,12 +36,10 @@ function preview() {
 }
 
 function datesPreview(dates: string[], range = RANGE) {
-  const period = `${String(range.month).padStart(2, "0")}${String(range.year).slice(-2)}`;
   return buildPreview({
     range,
-    filenameName: "Muster-Lang Anna",
     rows: dates.map((workDate, index) =>
-      row({ issueKey: `DEMO-${index + 1}`, workDate, minutes: 60, period }),
+      row({ issueKey: `DEMO-${index + 1}`, workDate, minutes: 60 }),
     ),
   });
 }
@@ -58,8 +50,6 @@ function plainLines(text: string): string[] {
 
 test("renders the day rows, total, and warnings", () => {
   const text = renderSummary(preview(), { color: false });
-  assert.doesNotMatch(text, /Hi Anna/);
-  assert.doesNotMatch(text, /Muster-Lang Anna/);
   assert.match(text, /November 2026/);
   assert.match(text, /Mon 02 Nov/);
   assert.match(text, /Tue 03 Nov/);
@@ -162,7 +152,6 @@ test("colors the week title and draws no horizontal rule", () => {
 function longNotePreview(note: string) {
   return buildPreview({
     range: RANGE,
-    filenameName: "Muster-Lang Anna",
     rows: [row({ issueKey: "DEMO-1", description: note, workDate: "2026-11-02", minutes: 60 })],
   });
 }
@@ -170,7 +159,6 @@ function longNotePreview(note: string) {
 function longWeekPreview(note: string) {
   return buildPreview({
     range: RANGE,
-    filenameName: "Muster-Lang Anna",
     rows: [
       row({ issueKey: "DEMO-1", description: note, workDate: "2026-11-06", minutes: 60 }),
       row({ issueKey: "DEMO-2", description: note, workDate: "2026-11-09", minutes: 60 }),
@@ -236,10 +224,9 @@ test("keeps a note on one line when the terminal is wide enough", () => {
   assert.match(text, /DEMO-1:/);
 });
 
-test("renders no day table for an empty export", () => {
+test("renders no day table for an empty month", () => {
   const empty = buildPreview({
     range: RANGE,
-    filenameName: "Muster-Lang Anna",
     rows: [],
   });
   const text = renderSummary(empty, { color: false });

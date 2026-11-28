@@ -43,8 +43,8 @@ export interface ApplyResult {
 
 export interface Reconciliation {
   sapHours: string;
-  csvHours: string;
-  /** SAP minus CSV, rounded to two decimals. */
+  previewHours: string;
+  /** SAP total minus the preview total, rounded to two decimals. */
   difference: string;
   matches: boolean;
 }
@@ -129,7 +129,7 @@ export async function applyPlan(session: SapMonthSession, plan: ApplyPlan): Prom
   return { created, skipped: plan.skipped, createdHours: formatHours(minutes) };
 }
 
-/** Re-reads the month and compares the recorded total with the CSV total. */
+/** Re-reads the month and compares the recorded total with the preview total. */
 export async function reconcileMonth(
   session: SapMonthSession,
   range: MonthRange,
@@ -144,7 +144,7 @@ export async function reconcileMonth(
 
   return {
     sapHours: comparison.recordedHours,
-    csvHours: planned.hours,
+    previewHours: planned.hours,
     difference: String(difference),
     matches: difference === 0,
   };
@@ -190,7 +190,7 @@ export function renderApply(
   return lines.join("\n");
 }
 
-/** SAP total versus CSV total, with the match state. */
+/** SAP total versus preview total, with the match state. */
 export function renderReconciliation(
   reconciliation: Reconciliation,
   options: { color?: boolean } = {},
@@ -198,7 +198,7 @@ export function renderReconciliation(
   const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
   const lines = [
     `${colors.cyan("SAP total:")} ${colors.bold(`${reconciliation.sapHours} h`)}`,
-    `${colors.cyan("CSV total:")} ${colors.bold(`${reconciliation.csvHours} h`)}`,
+    `${colors.cyan("Preview total:")} ${colors.bold(`${reconciliation.previewHours} h`)}`,
   ];
 
   if (reconciliation.matches) {

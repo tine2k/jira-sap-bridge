@@ -1,24 +1,19 @@
 export interface RawRow {
   issueKey: string;
-  issueSummary: string;
+  /** Worklog comment; empty when the worklog has none. */
   description: string;
   /** Calendar day, YYYY-MM-DD. */
   workDate: string;
   minutes: number;
-  fullName: string;
-  period: string;
-  /** 1-based physical line in the export. */
-  line: number;
-  /** True when the parsed date falls outside the selected month. */
-  outsideSelectedMonth: boolean;
 }
 
 export interface RowWarning {
-  line: number;
+  /** Issue key and work date, identifying the affected worklog. */
+  reference: string;
   message: string;
 }
 
-export interface ExportReadResult {
+export interface WorklogReadResult {
   rows: RawRow[];
   warnings: RowWarning[];
 }

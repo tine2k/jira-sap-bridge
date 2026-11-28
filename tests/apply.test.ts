@@ -150,7 +150,7 @@ test("reconciles a matching SAP total", async () => {
 
   assert.deepEqual(reconciliation, {
     sapHours: "8",
-    csvHours: "8",
+    previewHours: "8",
     difference: "0",
     matches: true,
   });
@@ -254,20 +254,20 @@ test("renders an all-skipped apply", () => {
 test("renders matching and differing reconciliations", () => {
   assert.equal(
     renderReconciliation(
-      { sapHours: "8", csvHours: "8", difference: "0", matches: true },
+      { sapHours: "8", previewHours: "8", difference: "0", matches: true },
       { color: false },
     ),
-    ["SAP total: 8 h", "CSV total: 8 h", "Totals match."].join("\n"),
+    ["SAP total: 8 h", "Preview total: 8 h", "Totals match."].join("\n"),
   );
 
   assert.equal(
     renderReconciliation(
-      { sapHours: "4", csvHours: "8", difference: "-4", matches: false },
+      { sapHours: "4", previewHours: "8", difference: "-4", matches: false },
       { color: false },
     ),
     [
       "SAP total: 4 h",
-      "CSV total: 8 h",
+      "Preview total: 8 h",
       "Difference: -4 h",
       "Totals differ by 4 h.",
     ].join("\n"),

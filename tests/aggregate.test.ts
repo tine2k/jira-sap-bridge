@@ -6,14 +6,9 @@ import type { RawRow } from "../src/jira/types.ts";
 function row(overrides: Partial<RawRow> = {}): RawRow {
   return {
     issueKey: "DEMO-1",
-    issueSummary: "Summary",
     description: "Desc",
     workDate: "2026-11-02",
     minutes: 60,
-    fullName: "Doe Jane",
-    period: "1126",
-    line: 2,
-    outsideSelectedMonth: false,
     ...overrides,
   };
 }
@@ -40,9 +35,18 @@ test("merges descriptions for the same issue key", () => {
   assert.equal(days[0]?.note, "DEMO-1: Daily, Refinement; DEMO-2: Build");
 });
 
-test("falls back to the issue summary when the description is empty", () => {
-  const days = aggregateDays([row({ description: "   ", issueSummary: "Fix login" })]);
-  assert.equal(days[0]?.note, "DEMO-1: Fix login");
+test("contributes only the issue key when the description is empty", () => {
+  const days = aggregateDays([row({ description: "   " })]);
+  assert.equal(days[0]?.note, "DEMO-1");
+  assert.deepEqual(days[0]?.items, [{ issueKey: "DEMO-1", descriptions: [] }]);
+});
+
+test("does not invent a description for an empty one beside a real one", () => {
+  const days = aggregateDays([
+    row({ issueKey: "DEMO-1", description: "Daily" }),
+    row({ issueKey: "DEMO-1", description: "   " }),
+  ]);
+  assert.equal(days[0]?.note, "DEMO-1: Daily");
 });
 
 test("preserves first-seen issue key order", () => {

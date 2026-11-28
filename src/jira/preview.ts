@@ -1,17 +1,13 @@
 import { parseCalendarDate } from "../date.ts";
 import { aggregateDays, type DayEntry } from "./aggregate.ts";
-import { parsePeriod } from "./fields.ts";
 import type { RawRow, RowWarning } from "./types.ts";
 import type { MonthRange } from "../import/month.ts";
 
 export type PreviewWarningKind =
   | "row"
-  | "outside-month"
   | "weekend"
   | "long-day"
   | "invalid-day"
-  | "name-mismatch"
-  | "period-mismatch"
   | "truncated-note";
 
 export interface PreviewWarning {
@@ -32,8 +28,6 @@ export interface Preview {
 
 export interface PreviewInput {
   range: MonthRange;
-  /** Name parsed from the export filename. */
-  filenameName: string;
   rows: RawRow[];
   rowWarnings?: RowWarning[];
 }
@@ -85,42 +79,24 @@ export function formatMonthLabel(range: { year: number; month: number }): string
   return `${MONTHS[range.month - 1] ?? "Month"} ${range.year}`;
 }
 
-function normalizeName(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
 function formatHoursFromMinutes(minutes: number): string {
   return String(Math.round((minutes / 60) * 100) / 100);
 }
 
 /**
- * Builds the reviewable preview. Rows outside the selected month are excluded
- * from the totals but kept as warnings; everything that looks unusual is
- * surfaced instead of silently corrected.
+ * Builds the reviewable preview. Everything that looks unusual is surfaced
+ * instead of silently corrected.
  */
 export function buildPreview(input: PreviewInput): Preview {
-  const { range, filenameName, rows, rowWarnings = [] } = input;
+  const { range, rows, rowWarnings = [] } = input;
   const warnings: PreviewWarning[] = rowWarnings.map((warning) => ({
     kind: "row",
-    message: `Line ${warning.line}: ${warning.message}`,
+    message: `${warning.reference}: ${warning.message}`,
   }));
 
-  const inMonth: RawRow[] = [];
-  for (const row of rows) {
-    if (row.outsideSelectedMonth) {
-      warnings.push({
-        kind: "outside-month",
-        date: row.workDate,
-        message: `${row.issueKey} on ${row.workDate} is outside ${range.from} to ${range.to} and was excluded.`,
-      });
-    } else {
-      inMonth.push(row);
-    }
-  }
-
-  const days = aggregateDays(inMonth);
+  const days = aggregateDays(rows);
   let totalMinutes = 0;
-  for (const row of inMonth) {
+  for (const row of rows) {
     totalMinutes += row.minutes;
   }
 
@@ -154,33 +130,12 @@ export function buildPreview(input: PreviewInput): Preview {
     }
   }
 
-  const csvNames = new Set(rows.map((row) => row.fullName.trim()).filter(Boolean));
-  const normalizedFilename = normalizeName(filenameName);
-  const differingNames = [...csvNames].filter((name) => normalizeName(name) !== normalizedFilename);
-  if (differingNames.length > 0) {
-    warnings.push({
-      kind: "name-mismatch",
-      message: `Filename says "${filenameName}" but the export says "${differingNames.join('", "')}".`,
-    });
-  }
-
-  const periods = new Set(rows.map((row) => row.period.trim()).filter(Boolean));
-  for (const periodRaw of periods) {
-    const period = parsePeriod(periodRaw);
-    if (period !== null && (period.year !== range.year || period.month !== range.month)) {
-      warnings.push({
-        kind: "period-mismatch",
-        message: `Export Period ${periodRaw} does not match ${formatMonthLabel(range)}.`,
-      });
-    }
-  }
-
   return {
     range,
     days,
     totalMinutes,
     totalHours: formatHoursFromMinutes(totalMinutes),
-    entryCount: inMonth.length,
+    entryCount: rows.length,
     warnings,
   };
 }

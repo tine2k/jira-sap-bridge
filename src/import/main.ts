@@ -2,19 +2,22 @@ import "dotenv/config";
 import * as p from "@clack/prompts";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config.ts";
-import { ExportParseError, readExport } from "../jira/csv.ts";
-import { firstNameFromName } from "../jira/filename.ts";
 import { buildPreview, formatMonthLabel } from "../jira/preview.ts";
+import { loadJiraConfig } from "../jira/config.ts";
+import {
+  fetchMonthWorklogs,
+  JiraAuthError,
+  JiraRequestError,
+  JiraTransportError,
+} from "../jira/tempo.ts";
+import type { WorklogReadResult } from "../jira/types.ts";
 import { BrowserAuthError } from "../sap/browser.ts";
 import { SapRequestError, SapTransportError } from "../sap/client.ts";
-import { resolveExportDir } from "./config.ts";
-import { ExportDiscoveryError, listExports, type DiscoveredExport } from "./discover.ts";
 import {
+  defaultMonth,
   monthRange,
-  pickDefaultMonth,
   type CalendarDay,
   type MonthRange,
-  type YearMonth,
 } from "./month.ts";
 import { renderComparison, type PlannedTotals } from "./sap-compare.ts";
 import { openMonthSap, type MonthSap } from "./sap-month.ts";
@@ -32,20 +35,8 @@ const EXIT_OK = 0;
 const EXIT_ERROR = 1;
 const EXIT_CANCEL = 130;
 
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-export function monthValue({ year, month }: YearMonth): string {
-  return `${year}-${pad2(month)}`;
-}
-
 export function todayFromDate(date: Date): CalendarDay {
   return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() };
-}
-
-function yearMonthOf(file: DiscoveredExport): YearMonth {
-  return { year: Number(file.from.slice(0, 4)), month: Number(file.from.slice(5, 7)) };
 }
 
 export type Ui = Pick<
@@ -56,6 +47,8 @@ export type Ui = Pick<
 export interface ImportDependencies {
   /** Replaces the SAP month phase in tests; defaults to the real browser flow. */
   openSap?: (range: MonthRange, planned: PlannedTotals) => Promise<MonthSap>;
+  /** Replaces the Jira read in tests; defaults to the configured Tempo client. */
+  fetchWorklogs?: (range: MonthRange) => Promise<WorklogReadResult>;
 }
 
 export interface ImportOptions {
@@ -100,43 +93,28 @@ function reportSapError(error: unknown, ui: Ui): void {
   throw error;
 }
 
-function defaultExport(
-  offered: ReadonlyArray<DiscoveredExport>,
-  today: CalendarDay,
-): DiscoveredExport | undefined {
-  const preferred = pickDefaultMonth(offered.map(yearMonthOf), today);
-  return (
-    offered.find(
-      (file) => preferred !== null && monthValue(yearMonthOf(file)) === monthValue(preferred),
-    ) ?? offered[0]
-  );
-}
-
-async function chooseExport(
-  offered: ReadonlyArray<DiscoveredExport>,
-  today: CalendarDay,
-  ui: Ui,
-): Promise<DiscoveredExport | null> {
-  const initial = defaultExport(offered, today);
-  const selected = await ui.select({
-    message: "Which export are you filing?",
-    options: offered.map((file) => ({
-      value: file.path,
-      label: `${formatMonthLabel(yearMonthOf(file))} (${file.filename})`,
-    })),
-    initialValue: initial?.path,
-  });
-
-  if (ui.isCancel(selected)) {
-    return null;
+/** Reports a failed Jira read without letting the failure end the process. */
+function reportJiraError(error: unknown, ui: Ui): void {
+  if (error instanceof ConfigError) {
+    ui.log.error(`Configuration error: ${error.message}`);
+    return;
   }
-
-  return offered.find((file) => file.path === String(selected)) ?? null;
+  if (error instanceof JiraAuthError || error instanceof JiraTransportError) {
+    ui.log.error(error.message);
+    return;
+  }
+  if (error instanceof JiraRequestError) {
+    ui.log.error(error.message);
+    if (error.body.length > 0) {
+      ui.log.error(error.body.slice(0, 2000));
+    }
+    return;
+  }
+  throw error;
 }
 
 export async function runImport(
   today: CalendarDay,
-  directory: string,
   ui: Ui = p,
   write: (text: string) => void = (text) => process.stdout.write(text),
   deps: ImportDependencies = {},
@@ -144,39 +122,50 @@ export async function runImport(
 ): Promise<number> {
   ui.intro("Jira hours -> SAP preview");
 
-  const offered = await listExports(directory);
-
-  if (offered.length === 0) {
-    ui.log.error(`No Jira exports found in ${directory}.`);
-    ui.log.info(
-      "Download the monthly export from Tempo/Jira and run the import again. " +
-        "The file name must look like User_ <Name>_2026-11-01_2026-11-30.csv.",
-    );
-    ui.outro("Nothing to preview.");
-    return EXIT_ERROR;
+  // Missing Jira settings must fail before the user is asked anything.
+  let fetchWorklogs = deps.fetchWorklogs;
+  if (fetchWorklogs === undefined) {
+    let config;
+    try {
+      config = loadJiraConfig(process.env);
+    } catch (error) {
+      reportJiraError(error, ui);
+      return EXIT_ERROR;
+    }
+    fetchWorklogs = (range: MonthRange) => fetchMonthWorklogs(range, config);
   }
 
-  const greeted = defaultExport(offered, today);
-  if (greeted !== undefined) {
-    ui.log.message(`Hi ${firstNameFromName(greeted.name)} \u{1F44B}`);
-  }
+  const month = defaultMonth(today);
+  const range = monthRange(month.year, month.month);
 
-  const file = await chooseExport(offered, today, ui);
-  if (file === null) {
+  const confirmed = await ui.confirm({
+    message: `Read ${range.from} to ${range.to} (${formatMonthLabel(month)}) from Jira?`,
+    initialValue: true,
+  });
+
+  if (ui.isCancel(confirmed)) {
     ui.cancel("Import cancelled.");
     return EXIT_CANCEL;
   }
+  if (confirmed !== true) {
+    ui.outro("Nothing was read. Nothing was sent to SAP.");
+    return EXIT_OK;
+  }
 
-  const month = yearMonthOf(file);
-  const range = monthRange(month.year, month.month);
   const spinner = ui.spinner();
-  spinner.start("Reading the export");
-  const result = await readExport(file.path, month);
-  spinner.stop(`Read ${result.rows.length} entries.`);
+  spinner.start(`Reading ${formatMonthLabel(month)} from Jira`);
+  let result: WorklogReadResult;
+  try {
+    result = await fetchWorklogs(range);
+  } catch (error) {
+    spinner.stop("Jira read failed.");
+    reportJiraError(error, ui);
+    return EXIT_ERROR;
+  }
+  spinner.stop(`Read ${result.rows.length} worklogs.`);
 
   const preview = buildPreview({
     range,
-    filenameName: file.name,
     rows: result.rows,
     rowWarnings: result.warnings,
   });
@@ -300,7 +289,7 @@ export async function runImport(
 
   ui.outro(
     action === "apply"
-      ? "Applied the export to SAP."
+      ? "Applied the hours to SAP."
       : "Dry run complete. Nothing was written to SAP.",
   );
   return EXIT_OK;
@@ -325,17 +314,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   try {
     return await runImport(
       todayFromDate(new Date()),
-      resolveExportDir(process.env),
       p,
       (text) => process.stdout.write(text),
       {},
       options,
     );
   } catch (error) {
-    if (error instanceof ExportDiscoveryError || error instanceof ExportParseError) {
-      p.log.error(error.message);
-      return EXIT_ERROR;
-    }
     p.log.error(`Unexpected error: ${(error as Error).message}`);
     return EXIT_ERROR;
   }

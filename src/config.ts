@@ -37,7 +37,7 @@ export interface AddEntryConfig {
 
 export type Config = ConnectionConfig & AddEntryConfig;
 
-/** Entry settings the monthly import needs; date and hours come from the CSV. */
+/** Entry settings the monthly import needs; date and hours come from the worklogs. */
 export interface ImportEntryConfig {
   employeeId: string;
   profile: string;
