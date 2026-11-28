@@ -138,14 +138,75 @@ test("reads entries for one day", async () => {
   );
 
   const client = new SapClient(connection(), fetchImpl);
-  const entries = await client.readEntries("4711", "2026-11-02");
+  const entries = await client.readEntries("2026-11-02");
 
   assert.equal(entries.length, 1);
   assert.equal(entries[0]?.Counter, "000000924130");
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.method, "GET");
   assert.match(calls[0]?.url ?? "", /TimeEntryCollection\?\$filter=/);
-  assert.match(decodeURIComponent(calls[0]?.url ?? ""), /Pernr eq '4711' and WorkDate eq datetime'2026-11-02T00:00:00'/);
+  const url = decodeURIComponent(calls[0]?.url ?? "");
+  assert.match(url, /WorkDate eq datetime'2026-11-02T00:00:00'/);
+  assert.doesNotMatch(url, /Pernr/);
+});
+
+test("reads entries since a date for employee discovery", async () => {
+  const calls: Parameters<typeof fakeFetch>[1] = [];
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        new Response(
+          JSON.stringify({ d: { results: [{ Pernr: "4711", Counter: "000000924130" }] } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    ],
+    calls,
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  const entries = await client.readEntriesSince("2021-11-01");
+
+  assert.equal(entries[0]?.Pernr, "4711");
+  const url = decodeURIComponent(calls[0]?.url ?? "");
+  assert.match(url, /WorkDate ge datetime'2021-11-01T00:00:00'/);
+  assert.doesNotMatch(url, /\$top/);
+  assert.doesNotMatch(url, /Pernr/);
+});
+
+test("reads the employee's work list", async () => {
+  const calls: Parameters<typeof fakeFetch>[1] = [];
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        new Response(
+          JSON.stringify({
+            d: {
+              results: [
+                {
+                  Pernr: "4711",
+                  WorkListID: "WL-1",
+                  TaskGroupTitle: "Customer Projects",
+                  Attribute1: "Architect",
+                  Attribute2: "Client",
+                  TimeEntryDataFields: { SEBELN: "4500000216" },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    ],
+    calls,
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  const items = await client.readWorkList("4711");
+
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.TaskGroupTitle, "Customer Projects");
+  assert.equal(items[0]?.TimeEntryDataFields?.SEBELN, "4500000216");
+  const url = decodeURIComponent(calls[0]?.url ?? "");
+  assert.match(url, /WorkListCollection\?\$filter=Pernr eq '4711'/);
 });
 
 test("reports a read rejection", async () => {
@@ -153,7 +214,7 @@ test("reports a read rejection", async () => {
 
   const client = new SapClient(connection(), fetchImpl);
   await assert.rejects(
-    () => client.readEntries("4711", "2026-11-02"),
+    () => client.readEntries("2026-11-02"),
     (error: unknown) => {
       assert.ok(error instanceof SapRequestError);
       assert.equal(error.status, 403);
@@ -165,7 +226,7 @@ test("reports a read rejection", async () => {
 test("requires a browser session", async () => {
   const client = new SapClient(connection({ sessionCookie: undefined }), fakeFetch([], []));
   await assert.rejects(
-    () => client.readEntries("4711", "2026-11-02"),
+    () => client.readEntries("2026-11-02"),
     /No SAP session/,
   );
 });

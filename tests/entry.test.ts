@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildEntryPayload, DATA_FIELD_PROPERTIES, ENTRY_PROPERTIES } from "../src/sap/entry.ts";
+import {
+  assignmentOf,
+  buildEntryPayload,
+  DATA_FIELD_PROPERTIES,
+  ENTRY_PROPERTIES,
+} from "../src/sap/entry.ts";
 
 test("builds the entry payload for a known configuration", () => {
   const payload = buildEntryPayload({
@@ -9,7 +14,7 @@ test("builds the entry payload for a known configuration", () => {
     entryHours: "7.5",
     profile: "S4H_EXT",
     note: "probe",
-    extraDataFields: {},
+    assignment: {},
   });
   assert.deepEqual(payload, {
     TimeEntryOperation: "C",
@@ -34,7 +39,7 @@ test("reflects alternate configuration values", () => {
     entryHours: "1.25",
     profile: "S4H_EXT",
     note: "probe",
-    extraDataFields: {},
+    assignment: {},
   });
   assert.equal(payload[ENTRY_PROPERTIES.employeeId], "9999");
   assert.equal(payload[ENTRY_PROPERTIES.entryDate], "2026-01-02T00:00:00");
@@ -51,7 +56,7 @@ test("builds a daily import payload from aggregated day values", () => {
     entryHours: "6.5",
     profile: "S4H_EXT",
     note: "ABC-1: review, fix; ABC-2: test",
-    extraDataFields: { POSID: "P1" },
+    assignment: { POSID: "P1" },
   });
 
   assert.equal(payload[ENTRY_PROPERTIES.entryDate], "2026-11-03T00:00:00");
@@ -68,9 +73,24 @@ test("merges accounting assignment fields", () => {
     entryHours: "7.5",
     profile: "S4H_EXT",
     note: "probe",
-    extraDataFields: { POSID: "AT0110012000001.1.10", SEBELN: "4500000216" },
+    assignment: { POSID: "AT0110012000001.1.10", SEBELN: "4500000216" },
   });
   const fields = payload[ENTRY_PROPERTIES.dataFields] as Record<string, unknown>;
   assert.equal(fields.POSID, "AT0110012000001.1.10");
   assert.equal(fields.SEBELN, "4500000216");
+});
+
+test("keeps only the non-empty assignment fields", () => {
+  assert.deepEqual(
+    assignmentOf({
+      SEBELP: "00035",
+      SEBELN: " 4500000216 ",
+      RPROJ: "00026297",
+      POSID: "",
+      KOKRS: "A000",
+    }),
+    { SEBELP: "00035", SEBELN: "4500000216", RPROJ: "00026297" },
+  );
+  assert.deepEqual(assignmentOf({}), {});
+  assert.deepEqual(assignmentOf(undefined), {});
 });

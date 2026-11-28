@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConnectionConfig } from "../src/config.ts";
-import { compareMonth, compareTotals, renderComparison } from "../src/import/sap-compare.ts";
-import { SapClient } from "../src/sap/client.ts";
+import {
+  compareMonth,
+  compareTotals,
+  discoverEmployee,
+  readMonthEntries,
+  renderComparison,
+} from "../src/import/sap-compare.ts";
+import { SapClient, SapRequestError } from "../src/sap/client.ts";
 import { fakeFetch } from "./helpers.ts";
 
 const PLANNED = { hours: "16", entries: 8 };
-const ENV = { S4_HOST: "https://tenant.example", EMPLOYEE_ID: "4711" };
+const ENV = { S4_HOST: "https://tenant.example" };
 
 test("sums CATSHOURS across strings and numbers", () => {
   const comparison = compareTotals(
@@ -58,16 +64,17 @@ test("reads every day of the month for the configured employee", async () => {
     {
       obtainSessionCookie: async () => "COOKIE",
       createClient: () => ({}) as SapClient,
-      readEntries: async (_client, employeeId, date) => {
-        seen.push(`${employeeId} ${date}`);
+      readEntries: async (_client, date) => {
+        seen.push(date);
         return [];
       },
+      discoverEmployee: async () => "4711",
     },
   );
 
   assert.equal(seen.length, 30);
-  assert.equal(seen[0], "4711 2026-11-01");
-  assert.equal(seen.at(-1), "4711 2026-11-30");
+  assert.equal(seen[0], "2026-11-01");
+  assert.equal(seen.at(-1), "2026-11-30");
   assert.deepEqual(comparison, {
     recordedHours: "0",
     recordedEntries: 0,
@@ -85,9 +92,9 @@ test("lists the days that hold SAP entries", async () => {
     {
       obtainSessionCookie: async () => "COOKIE",
       createClient: () => ({}) as SapClient,
-      readEntries: async (_client, _employeeId, date) =>
+      readEntries: async (_client, date) =>
         date === "2026-11-03" || date === "2026-11-02"
-          ? [{ TimeEntryDataFields: { CATSHOURS: "1" } }]
+          ? [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "1" } }]
           : [],
     },
   );
@@ -106,6 +113,7 @@ test("passes the session cookie to the client", async () => {
       return {} as SapClient;
     },
     readEntries: async () => [],
+    discoverEmployee: async () => "4711",
   });
 
   assert.equal(created?.sessionCookie, "SAP_SESSIONID_L54_100=COOKIE");
@@ -116,10 +124,15 @@ test("reads with GET only", async () => {
   const fetchImpl = fakeFetch(
     [
       () =>
-        new Response(JSON.stringify({ d: { results: [{ TimeEntryDataFields: { CATSHOURS: "8" } }] } }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            d: { results: [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "8" } }] },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
     ],
     calls,
   );
@@ -139,6 +152,96 @@ test("reads with GET only", async () => {
   assert.equal(calls[0]?.headers.cookie, "COOKIE");
   assert.equal(comparison.recordedHours, "8");
   assert.equal(comparison.recordedEntries, 1);
+});
+
+test("takes the employee from the month's first entry", async () => {
+  const { byDate, employeeId } = await readMonthEntries(
+    { client: {} as SapClient, profile: "S4H_EXT" },
+    { year: 2026, month: 11, from: "2026-11-02", to: "2026-11-03" },
+    {
+      readEntries: async (_client, date) =>
+        date === "2026-11-02" ? [{ Pernr: "4711" }] : [],
+    },
+  );
+
+  assert.equal(employeeId, "4711");
+  assert.equal(byDate.size, 2);
+});
+
+test("discovers the employee when the month is empty", async () => {
+  const { employeeId } = await readMonthEntries(
+    { client: {} as SapClient, profile: "S4H_EXT" },
+    { year: 2026, month: 11, from: "2026-11-02", to: "2026-11-02" },
+    {
+      readEntries: async () => [],
+      discoverEmployee: async () => "4712",
+    },
+  );
+
+  assert.equal(employeeId, "4712");
+});
+
+test("leaves the employee empty when no entry can supply it", async () => {
+  const { byDate, employeeId } = await readMonthEntries(
+    { client: {} as SapClient, profile: "S4H_EXT" },
+    { year: 2026, month: 11, from: "2026-11-02", to: "2026-11-02" },
+    {
+      readEntries: async () => [],
+      discoverEmployee: async () => undefined,
+    },
+  );
+
+  assert.equal(employeeId, "");
+  assert.equal(byDate.size, 1);
+});
+
+test("discovers the employee from a bounded range read", async () => {
+  const calls: string[] = [];
+  const client = {
+    async readEntriesSince(date: string) {
+      calls.push(date);
+      return [{ Pernr: "4711" }];
+    },
+    async readEntries() {
+      throw new Error("unexpected day read");
+    },
+  } as unknown as SapClient;
+
+  const found = await discoverEmployee(client, {
+    year: 2026,
+    month: 11,
+    from: "2026-11-02",
+    to: "2026-11-02",
+  });
+
+  assert.equal(found, "4711");
+  assert.deepEqual(calls, ["2021-11-01"]);
+});
+
+test("falls back to monthly probes when the range is rejected", async () => {
+  let rangeCalls = 0;
+  const dayCalls: string[] = [];
+  const client = {
+    async readEntriesSince() {
+      rangeCalls += 1;
+      throw new SapRequestError(500, "not supported");
+    },
+    async readEntries(date: string) {
+      dayCalls.push(date);
+      return date === "2026-10-31" ? [{ Pernr: "4711" }] : [];
+    },
+  } as unknown as SapClient;
+
+  const found = await discoverEmployee(client, {
+    year: 2026,
+    month: 11,
+    from: "2026-11-02",
+    to: "2026-11-02",
+  });
+
+  assert.equal(found, "4711");
+  assert.equal(rangeCalls, 1);
+  assert.deepEqual(dayCalls, ["2026-10-31"]);
 });
 
 test("renders recorded and planned totals", () => {

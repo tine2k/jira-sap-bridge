@@ -26,9 +26,7 @@ export interface ConnectionConfig {
 
 /** Entry settings the monthly import needs; date and hours come from the worklogs. */
 export interface ImportEntryConfig {
-  employeeId: string;
   profile: string;
-  extraDataFields: Record<string, unknown>;
 }
 
 function read(env: Env, name: string): string | undefined {
@@ -80,36 +78,8 @@ export function loadConnectionConfig(env: Env = process.env): ConnectionConfig {
   };
 }
 
-export function loadEmployeeConfig(env: Env = process.env): { employeeId: string } {
-  const missing: string[] = [];
-  const employeeId = requireValue(env, "EMPLOYEE_ID", missing);
-  if (missing.length > 0) {
-    throw new ConfigError(`Missing required configuration: ${missing.join(", ")}`, missing);
-  }
-  return { employeeId };
-}
-
-function parseJsonObject(env: Env, name: string): Record<string, unknown> {
-  const raw = read(env, name);
-  if (raw === undefined) {
-    return {};
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("not an object");
-    }
-    return parsed as Record<string, unknown>;
-  } catch {
-    throw new ConfigError(`${name} must be a JSON object`);
-  }
-}
-
 export function loadImportEntryConfig(env: Env = process.env): ImportEntryConfig {
-  const { employeeId } = loadEmployeeConfig(env);
   return {
-    employeeId,
     profile: read(env, "ENTRY_PROFILE") ?? DEFAULT_DATA_ENTRY_PROFILE,
-    extraDataFields: parseJsonObject(env, "ENTRY_EXTRA_DATA_FIELDS"),
   };
 }

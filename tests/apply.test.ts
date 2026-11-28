@@ -28,12 +28,13 @@ function day(date: string, hours: string, minutes = Math.round(Number(hours) * 6
   };
 }
 
+const ASSIGNMENT = { POSID: "P1" };
+
 function session(addEntry: (payload: Record<string, unknown>) => Promise<unknown>): SapMonthSession {
   return {
     client: { addEntry } as unknown as SapMonthSession["client"],
     employeeId: "4711",
     profile: "S4H_EXT",
-    extraDataFields: { POSID: "P1" },
   };
 }
 
@@ -117,6 +118,7 @@ test("creates one entry per writable day with the configured settings", async ()
       return { status: 201, data: {} };
     }),
     plan,
+    ASSIGNMENT,
   );
 
   assert.equal(payloads.length, 2);
@@ -149,6 +151,7 @@ test("stops at the first rejected entry and reports what was created", async () 
       return { status: 201, data: {} };
     }),
     plan,
+    ASSIGNMENT,
   );
 
   assert.equal(calls, 2);
@@ -169,6 +172,7 @@ test("refuses to write when a day is above 24 h", async () => {
           return { status: 201, data: {} };
         }),
         plan,
+        ASSIGNMENT,
       ),
     InvalidDayError,
   );
@@ -180,7 +184,7 @@ test("reconciles a matching SAP total", async () => {
     {} as SapMonthSession,
     RANGE,
     { hours: "8", entries: 1 },
-    { readEntries: async () => [{ TimeEntryDataFields: { CATSHOURS: "8" } }] },
+    { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "8" } }] },
   );
 
   assert.deepEqual(reconciliation, {
@@ -196,7 +200,7 @@ test("reconciles a shortfall and an overage", async () => {
     {} as SapMonthSession,
     RANGE,
     { hours: "8", entries: 1 },
-    { readEntries: async () => [{ TimeEntryDataFields: { CATSHOURS: "4" } }] },
+    { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "4" } }] },
   );
   assert.equal(shortfall.difference, "-4");
   assert.equal(shortfall.matches, false);
@@ -205,7 +209,7 @@ test("reconciles a shortfall and an overage", async () => {
     {} as SapMonthSession,
     RANGE,
     { hours: "8", entries: 1 },
-    { readEntries: async () => [{ TimeEntryDataFields: { CATSHOURS: "9" } }] },
+    { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "9" } }] },
   );
   assert.equal(overage.difference, "1");
   assert.equal(overage.matches, false);

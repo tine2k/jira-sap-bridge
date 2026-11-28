@@ -337,7 +337,7 @@ The tool SHALL send no SAP request before the user confirms the comparison. It S
 
 ### Requirement: SAP hours comparison
 
-After the preview, the tool SHALL ask whether to continue to SAP, with Yes as the default answer. On confirmation it SHALL authenticate through the existing browser session flow, read the `EMPLOYEE_ID` entries for the first through last day of the selected month, keep the per-day entries, and print the hours SAP records, the hours the import would insert, and both entry counts. Declining or cancelling SHALL keep the preview-only exit and send no SAP request.
+After the preview, the tool SHALL ask whether to continue to SAP, with Yes as the default answer. On confirmation it SHALL authenticate through the existing browser session flow, read the authenticated employee's entries for the first through last day of the selected month, keep the per-day entries, and print the hours SAP records, the hours the import would insert, and both entry counts. Declining or cancelling SHALL keep the preview-only exit and send no SAP request.
 
 #### Scenario: User accepts the default answer
 
@@ -366,8 +366,13 @@ After the preview, the tool SHALL ask whether to continue to SAP, with Yes as th
 
 #### Scenario: Required SAP settings are missing
 
-- **WHEN** `EMPLOYEE_ID` or the `S4_*` connection settings are absent
+- **WHEN** the `S4_*` connection settings are absent
 - **THEN** the tool fails before the SAP request, names the missing settings, and exits non-zero
+
+#### Scenario: No employee setting is required
+
+- **WHEN** `EMPLOYEE_ID` is absent from the environment
+- **THEN** the comparison reads the authenticated employee's entries and needs no employee setting
 
 #### Scenario: SAP rejects the read
 

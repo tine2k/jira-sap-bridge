@@ -2,7 +2,7 @@ import pc from "picocolors";
 import type { DayEntry } from "../jira/aggregate.ts";
 import { formatHours } from "../jira/aggregate.ts";
 import { formatDayLabel } from "../jira/preview.ts";
-import { buildEntryPayload } from "../sap/entry.ts";
+import { buildEntryPayload, type Assignment } from "../sap/entry.ts";
 import type { MonthRange } from "./month.ts";
 import {
   comparisonFromEntries,
@@ -114,7 +114,11 @@ export function semiDryPlan(plan: ApplyPlan): SemiDryPlan {
  * Creates one entry per writable day in date order and stops at the first
  * rejection. Never updates or deletes an entry.
  */
-export async function applyPlan(session: SapMonthSession, plan: ApplyPlan): Promise<ApplyResult> {
+export async function applyPlan(
+  session: SapMonthSession,
+  plan: ApplyPlan,
+  assignment: Assignment,
+): Promise<ApplyResult> {
   if (plan.invalid.length > 0) {
     throw new InvalidDayError(plan.invalid);
   }
@@ -129,7 +133,7 @@ export async function applyPlan(session: SapMonthSession, plan: ApplyPlan): Prom
       entryHours: day.hours,
       profile: session.profile,
       note: day.sapNote,
-      extraDataFields: session.extraDataFields,
+      assignment,
     });
 
     try {
@@ -157,10 +161,8 @@ export async function reconcileMonth(
   planned: PlannedTotals,
   deps: SapCompareDependencies = {},
 ): Promise<Reconciliation> {
-  const comparison = comparisonFromEntries(
-    await readMonthEntries(session, range, deps),
-    planned,
-  );
+  const { byDate } = await readMonthEntries(session, range, deps);
+  const comparison = comparisonFromEntries(byDate, planned);
   const difference = round2(Number(comparison.recordedHours) - Number(planned.hours));
 
   return {

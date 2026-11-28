@@ -22,8 +22,14 @@ import {
   type CalendarDay,
   type MonthRange,
 } from "./month.ts";
-import { renderComparison, type PlannedTotals } from "./sap-compare.ts";
-import { openMonthSap, type MonthSap } from "./sap-month.ts";
+import {
+  renderComparison,
+  SapAssignmentError,
+  SapEmployeeError,
+  type PlannedTotals,
+} from "./sap-compare.ts";
+import { openMonthSap, type AssignmentCandidate, type MonthSap } from "./sap-month.ts";
+import type { Assignment } from "../sap/entry.ts";
 import {
   planApply,
   renderApply,
@@ -109,7 +115,46 @@ function reportSapError(error: unknown, ui: Ui): void {
     ui.log.error(error.message);
     return;
   }
+  if (error instanceof SapEmployeeError || error instanceof SapAssignmentError) {
+    ui.log.error(error.message);
+    return;
+  }
   throw error;
+}
+
+/**
+ * Resolves the task for a write. A single task is used without asking; several
+ * ask; none fails. A cancelled prompt returns null and the caller writes nothing.
+ */
+async function chooseAssignment(
+  candidates: ReadonlyArray<AssignmentCandidate>,
+  ui: Ui,
+): Promise<AssignmentCandidate | null> {
+  const first = candidates[0];
+  if (first === undefined) {
+    throw new SapAssignmentError();
+  }
+
+  if (candidates.length === 1) {
+    ui.log.info(`SAP task: ${first.label}`);
+    return first;
+  }
+
+  const selected = await ui.select({
+    message: "Which SAP task should receive the hours?",
+    options: candidates.map((candidate, index) => ({
+      value: String(index),
+      label: candidate.label,
+    })),
+    initialValue: "0",
+  });
+
+  if (ui.isCancel(selected)) {
+    return null;
+  }
+
+  const index = Number(selected);
+  return candidates[Number.isInteger(index) ? index : 0] ?? first;
 }
 
 /** Reports a failed Jira read without letting the failure end the process. */
@@ -300,10 +345,29 @@ export async function runImport(
 
   let display: ApplyDisplay;
   if (action === "apply" || action === "semi-dry-run") {
+    if (sap.employeeId === undefined) {
+      reportSapError(new SapEmployeeError(), ui);
+      return EXIT_ERROR;
+    }
+    ui.log.info(`SAP employee: ${sap.employeeId}`);
+
+    let assignment: Assignment;
+    try {
+      const chosen = await chooseAssignment(sap.assignments, ui);
+      if (chosen === null) {
+        ui.outro("Nothing was written to SAP.");
+        return EXIT_OK;
+      }
+      assignment = chosen.assignment;
+    } catch (error) {
+      reportSapError(error, ui);
+      return EXIT_ERROR;
+    }
+
     const writePlan = action === "semi-dry-run" ? semiDryPlan(plan).plan : plan;
     const applySpinner = ui.spinner();
     applySpinner.start("Writing to SAP");
-    const applyResult = await sap.apply(writePlan);
+    const applyResult = await sap.apply(writePlan, assignment);
     // Report every eligible day the write did not create. For a semi-dry run
     // this is the rest of the month on success and the whole month when the
     // single request fails.

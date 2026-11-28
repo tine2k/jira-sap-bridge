@@ -1,6 +1,7 @@
 import type { ConnectionConfig } from "../config.ts";
 
 const ENTITY_SET = "TimeEntryCollection";
+const WORK_LIST_SET = "WorkListCollection";
 
 export type FetchLike = typeof fetch;
 
@@ -32,6 +33,16 @@ export interface TimeEntry {
   Counter?: string;
   WorkDate?: string | null;
   Status?: string | null;
+  TimeEntryDataFields?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface WorkListItem {
+  Pernr?: string;
+  WorkListID?: string;
+  TaskGroupTitle?: string;
+  Attribute1?: string;
+  Attribute2?: string;
   TimeEntryDataFields?: Record<string, unknown>;
   [key: string]: unknown;
 }
@@ -100,10 +111,29 @@ export class SapClient {
     }
   }
 
-  /** Reads the employee's entries for one calendar day. */
-  async readEntries(employeeId: string, date: string): Promise<TimeEntry[]> {
-    const filter = `Pernr eq '${escapeODataString(employeeId)}' and WorkDate eq datetime'${date}T00:00:00'`;
-    const relative = `${ENTITY_SET}?$filter=${encodeURIComponent(filter)}`;
+  /** Reads the authenticated employee's entries for one calendar day. */
+  async readEntries(date: string): Promise<TimeEntry[]> {
+    const filter = `WorkDate eq datetime'${date}T00:00:00'`;
+    return this.getCollection<TimeEntry>(`${ENTITY_SET}?$filter=${encodeURIComponent(filter)}`);
+  }
+
+  /**
+   * Reads entries on or after a date. The service scopes the result to the
+   * authenticated employee, so the personnel number can be discovered here.
+   * `$top` is ignored for this set, so the caller must not assume one row.
+   */
+  async readEntriesSince(date: string): Promise<TimeEntry[]> {
+    const filter = `WorkDate ge datetime'${date}T00:00:00'`;
+    return this.getCollection<TimeEntry>(`${ENTITY_SET}?$filter=${encodeURIComponent(filter)}`);
+  }
+
+  /** Reads the authenticated employee's task list. */
+  async readWorkList(employeeId: string): Promise<WorkListItem[]> {
+    const filter = `Pernr eq '${escapeODataString(employeeId)}'`;
+    return this.getCollection<WorkListItem>(`${WORK_LIST_SET}?$filter=${encodeURIComponent(filter)}`);
+  }
+
+  private async getCollection<T>(relative: string): Promise<T[]> {
     const headers = {
       Cookie: this.cookieHeader(),
       Accept: "application/json",
@@ -127,9 +157,9 @@ export class SapClient {
       throw this.toRequestError(response, raw);
     }
 
-    let parsed: { d?: { results?: TimeEntry[] } };
+    let parsed: { d?: { results?: T[] } };
     try {
-      parsed = JSON.parse(raw) as { d?: { results?: TimeEntry[] } };
+      parsed = JSON.parse(raw) as { d?: { results?: T[] } };
     } catch {
       throw new SapRequestError(
         response.status,

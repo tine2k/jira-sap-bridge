@@ -18,13 +18,32 @@ export const DATA_FIELD_PROPERTIES = {
   note: "LTXA1",
 } as const;
 
+/** Accounting fields carried by a work-list task. */
+export const ASSIGNMENT_FIELDS = ["SEBELP", "SEBELN", "RPROJ", "POSID"] as const;
+
+export type AssignmentField = (typeof ASSIGNMENT_FIELDS)[number];
+
+export type Assignment = Partial<Record<AssignmentField, string>>;
+
+/** Keeps the non-empty accounting fields of a work-list task. */
+export function assignmentOf(fields: Record<string, unknown> | undefined): Assignment {
+  const assignment: Assignment = {};
+  for (const name of ASSIGNMENT_FIELDS) {
+    const raw = fields?.[name];
+    if (typeof raw === "string" && raw.trim() !== "") {
+      assignment[name] = raw.trim();
+    }
+  }
+  return assignment;
+}
+
 export interface EntryInput {
   employeeId: string;
   entryDate: string;
   entryHours: string;
   profile: string;
   note: string;
-  extraDataFields: Record<string, unknown>;
+  assignment: Assignment;
 }
 
 export function buildEntryPayload(config: EntryInput): Record<string, unknown> {
@@ -39,7 +58,7 @@ export function buildEntryPayload(config: EntryInput): Record<string, unknown> {
       [DATA_FIELD_PROPERTIES.note]: config.note,
       WTART: "REM",
       OVERTIMECAT: "",
-      ...config.extraDataFields,
+      ...config.assignment,
     },
     [ENTRY_PROPERTIES.release]: " ",
   };

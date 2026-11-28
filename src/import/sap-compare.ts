@@ -7,7 +7,7 @@ import {
 } from "../config.ts";
 import { enumerateDates } from "../date.ts";
 import { obtainSessionCookie } from "../sap/browser.ts";
-import { SapClient, type TimeEntry } from "../sap/client.ts";
+import { SapClient, SapRequestError, type TimeEntry, type WorkListItem } from "../sap/client.ts";
 import type { MonthRange } from "./month.ts";
 
 export interface PlannedTotals {
@@ -28,19 +28,45 @@ export interface SapComparison extends ComparisonTotals {
   recordedDates: string[];
 }
 
-/** One authenticated SAP session shared by compare, apply, and reconcile. */
-export interface SapMonthSession {
+/** One authenticated SAP session before the employee is known. */
+export interface SapSession {
   client: SapClient;
-  employeeId: string;
   profile: string;
-  extraDataFields: Record<string, unknown>;
+}
+
+/** One authenticated SAP session with the discovered employee. */
+export interface SapMonthSession extends SapSession {
+  employeeId: string;
 }
 
 export interface SapCompareDependencies {
   obtainSessionCookie?: (config: ConnectionConfig) => Promise<string>;
   createClient?: (config: ConnectionConfig) => SapClient;
-  readEntries?: (client: SapClient, employeeId: string, date: string) => Promise<TimeEntry[]>;
+  readEntries?: (client: SapClient, date: string) => Promise<TimeEntry[]>;
+  readEntriesSince?: (client: SapClient, date: string) => Promise<TimeEntry[]>;
+  discoverEmployee?: (client: SapClient, range: MonthRange) => Promise<string | undefined>;
+  readWorkList?: (client: SapClient, employeeId: string) => Promise<WorkListItem[]>;
 }
+
+export class SapEmployeeError extends Error {
+  constructor() {
+    super(
+      "Could not determine the SAP personnel number: SAP holds no time entry for this login. " +
+        "Record one entry in SAP once, then retry.",
+    );
+    this.name = "SapEmployeeError";
+  }
+}
+
+export class SapAssignmentError extends Error {
+  constructor() {
+    super("SAP returned no task assignment for this employee. Nothing was written.");
+    this.name = "SapAssignmentError";
+  }
+}
+
+/** Months of history searched when the selected month has no SAP entry. */
+export const EMPLOYEE_LOOKBACK_MONTHS = 60;
 
 function recordedHoursOf(entry: TimeEntry): number {
   const raw = entry.TimeEntryDataFields?.CATSHOURS;
@@ -81,6 +107,74 @@ export function comparisonFromEntries(
   return { ...compareTotals(entries, planned), recordedDates };
 }
 
+function pernrFrom(entries: ReadonlyArray<TimeEntry>): string | undefined {
+  for (const entry of entries) {
+    const raw = entry.Pernr;
+    if (typeof raw === "string" && raw.trim() !== "") {
+      return raw.trim();
+    }
+  }
+  return undefined;
+}
+
+function monthBefore(from: string, offset: number): { year: number; month: number } {
+  const [yearText = "", monthText = ""] = from.split("-");
+  const total = Number(yearText) * 12 + (Number(monthText) - 1) - offset;
+  return { year: Math.floor(total / 12), month: (total % 12) + 1 };
+}
+
+function monthStart({ year, month }: { year: number; month: number }): string {
+  return `${year}-${String(month).padStart(2, "0")}-01`;
+}
+
+function monthEnd({ year, month }: { year: number; month: number }): string {
+  const day = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * Finds the authenticated employee's personnel number when the selected month
+ * has no entries. Two ranges are used because the service requires a WorkDate
+ * filter; the day scan is the fallback when the range form is rejected.
+ */
+export async function discoverEmployee(
+  client: SapClient,
+  range: MonthRange,
+): Promise<string | undefined> {
+  let rangeRejected = false;
+  try {
+    const rows = await client.readEntriesSince(monthStart(monthBefore(range.from, EMPLOYEE_LOOKBACK_MONTHS)));
+    const found = pernrFrom(rows);
+    if (found !== undefined) {
+      return found;
+    }
+  } catch (error) {
+    if (!(error instanceof SapRequestError)) {
+      throw error;
+    }
+    rangeRejected = true;
+  }
+
+  if (!rangeRejected) {
+    return undefined;
+  }
+
+  for (let offset = 1; offset <= EMPLOYEE_LOOKBACK_MONTHS; offset += 1) {
+    const rows = await client.readEntries(monthEnd(monthBefore(range.from, offset)));
+    const found = pernrFrom(rows);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+export interface MonthEntries {
+  byDate: Map<string, TimeEntry[]>;
+  /** Empty when the month and the lookback hold no entry. */
+  employeeId: string;
+}
+
 /**
  * Loads the connection and entry configuration and obtains the browser session
  * once. The returned session is reused for every SAP step of one import run.
@@ -88,7 +182,7 @@ export function comparisonFromEntries(
 export async function openMonthSession(
   env: Env = process.env,
   deps: SapCompareDependencies = {},
-): Promise<SapMonthSession> {
+): Promise<SapSession> {
   const connection = loadConnectionConfig(env);
   const entry = loadImportEntryConfig(env);
 
@@ -97,29 +191,35 @@ export async function openMonthSession(
     deps.createClient ?? ((config: ConnectionConfig) => new SapClient(config));
   const client = createClient({ ...connection, sessionCookie: cookie });
 
-  return {
-    client,
-    employeeId: entry.employeeId,
-    profile: entry.profile,
-    extraDataFields: entry.extraDataFields,
-  };
+  return { client, profile: entry.profile };
 }
 
-/** Reads every day of the month and groups the entries by calendar day. */
+/** Reads every day of the month and discovers the employee from the result. */
 export async function readMonthEntries(
-  session: SapMonthSession,
+  session: SapSession,
   range: MonthRange,
   deps: SapCompareDependencies = {},
-): Promise<Map<string, TimeEntry[]>> {
+): Promise<MonthEntries> {
   const read =
-    deps.readEntries ??
-    ((target: SapClient, pernr: string, date: string) => target.readEntries(pernr, date));
+    deps.readEntries ?? ((client: SapClient, date: string) => client.readEntries(date));
 
   const byDate = new Map<string, TimeEntry[]>();
+  let employeeId = "";
+
   for (const date of enumerateDates(range.from, range.to)) {
-    byDate.set(date, await read(session.client, session.employeeId, date));
+    const day = await read(session.client, date);
+    byDate.set(date, day);
+    if (employeeId === "") {
+      employeeId = pernrFrom(day) ?? "";
+    }
   }
-  return byDate;
+
+  if (employeeId === "") {
+    const discover = deps.discoverEmployee ?? discoverEmployee;
+    employeeId = (await discover(session.client, range)) ?? "";
+  }
+
+  return { byDate, employeeId };
 }
 
 /** Authenticates once, then reads every day of the selected month. Read-only. */
@@ -130,7 +230,8 @@ export async function compareMonth(
   deps: SapCompareDependencies = {},
 ): Promise<SapComparison> {
   const session = await openMonthSession(env, deps);
-  return comparisonFromEntries(await readMonthEntries(session, range, deps), planned);
+  const { byDate } = await readMonthEntries(session, range, deps);
+  return comparisonFromEntries(byDate, planned);
 }
 
 /** Two plain lines; colors follow the same switch as the summary. */

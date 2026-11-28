@@ -4,7 +4,12 @@ import { ConfigError } from "../src/config.ts";
 import { totalHoursOf, type ApplyPlan } from "../src/import/apply.ts";
 import { parseImportArgs, runImport, type Ui } from "../src/import/main.ts";
 import type { MonthSap } from "../src/import/sap-month.ts";
-import type { SapComparison } from "../src/import/sap-compare.ts";
+import {
+  SapAssignmentError,
+  SapEmployeeError,
+  type SapComparison,
+} from "../src/import/sap-compare.ts";
+import type { Assignment } from "../src/sap/entry.ts";
 import type { RawRow, WorklogReadResult } from "../src/jira/types.ts";
 import { JiraAuthError, JiraTransportError, type JiraIdentity } from "../src/jira/tempo.ts";
 import { BrowserAuthError } from "../src/sap/browser.ts";
@@ -69,13 +74,20 @@ function fakeIdentity(displayName: string = IDENTITY.displayName) {
  * `confirms` are answered in order: first the month question, then the
  * comparison question. A `symbol` answer cancels that prompt.
  */
-function fakeUi(confirms: Array<boolean | symbol> = [], applyChoice: "apply" | "semi-dry-run" | "dry-run" | symbol = Symbol("cancel")) {
+function fakeUi(
+  confirms: Array<boolean | symbol> = [],
+  applyChoice: "apply" | "semi-dry-run" | "dry-run" | symbol = Symbol("cancel"),
+  taskChoice: string | symbol = "0",
+) {
   const answers = [...confirms];
   /** Spinner stop messages and prompt triggers, in the order they occur. */
   const events: string[] = [];
   const select = mock.fn(async (options: SelectOptions) => {
     if (options.message?.includes("Apply all hours")) {
       return applyChoice;
+    }
+    if (options.message?.includes("Which SAP task")) {
+      return taskChoice;
     }
     throw new Error(`Unexpected select: ${options.message ?? ""}`);
   });
@@ -106,14 +118,26 @@ function fakeUi(confirms: Array<boolean | symbol> = [], applyChoice: "apply" | "
   return { ui: ui as unknown as Ui, select, confirm, outro, cancel, log, events };
 }
 
+const CANDIDATE = {
+  assignment: { SEBELP: "00035", SEBELN: "4500000216", RPROJ: "00026297", POSID: "P1" },
+  label: "Customer Projects: Billable \u00B7 System Architect (EAD) \u00B7 Client",
+};
+
 function fakeSap(overrides: Partial<MonthSap> = {}) {
-  const apply = mock.fn(async (plan: ApplyPlan) => ({
+  const apply = mock.fn(async (plan: ApplyPlan, _assignment: Assignment) => ({
     created: plan.writes,
     skipped: plan.skipped,
     createdHours: totalHoursOf(plan.writes),
   }));
   const reconcile = mock.fn(async () => RECONCILIATION);
-  const sap: MonthSap = { comparison: COMPARISON, apply, reconcile, ...overrides };
+  const sap: MonthSap = {
+    comparison: COMPARISON,
+    employeeId: "4711",
+    assignments: [CANDIDATE],
+    apply,
+    reconcile,
+    ...overrides,
+  };
   return { sap, apply, reconcile };
 }
 
@@ -665,11 +689,132 @@ test("parses import options and rejects unknown or conflicting options", () => {
   assert.throws(() => parseImportArgs(["--verbose"]), /Unknown option: --verbose/);
 });
 
+test("uses a single task without asking and prints it", async () => {
+  const { ui, select, log } = fakeUi([true, true], "apply");
+  const { sap, apply } = fakeSap();
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 1);
+  assert.deepEqual(apply.mock.calls[0]?.arguments[1], CANDIDATE.assignment);
+  assert.ok(
+    log.info.mock.calls.some((call) =>
+      /SAP employee: 4711/.test(String(call.arguments[0])),
+    ),
+  );
+  assert.ok(
+    log.info.mock.calls.some((call) =>
+      /SAP task: Customer Projects/.test(String(call.arguments[0])),
+    ),
+  );
+});
+
+test("asks for a task when several exist", async () => {
+  const second = { assignment: { RPROJ: "00024223" }, label: "Second project" };
+  const { ui, select } = fakeUi([true, true], "apply", "1");
+  const { sap, apply } = fakeSap({ assignments: [CANDIDATE, second] });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 2);
+  const options = select.mock.calls[1]?.arguments[0]?.options ?? [];
+  assert.deepEqual(
+    options.map((option) => option.label),
+    [CANDIDATE.label, "Second project"],
+  );
+  assert.deepEqual(apply.mock.calls[0]?.arguments[1], { RPROJ: "00024223" });
+});
+
+test("cancelling the task choice writes nothing", async () => {
+  const { ui, outro } = fakeUi([true, true], "apply", Symbol("cancel"));
+  const { sap, apply, reconcile } = fakeSap({
+    assignments: [CANDIDATE, { assignment: {}, label: "Second" }],
+  });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.equal(reconcile.mock.callCount(), 0);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was written to SAP."]);
+});
+
+test("no task fails before writing", async () => {
+  const { ui, log } = fakeUi([true, true], "apply");
+  const { sap, apply } = fakeSap({ assignments: [] });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.ok(
+    log.error.mock.calls.some((call) =>
+      /no task assignment/i.test(String(call.arguments[0])),
+    ),
+  );
+});
+
+test("a missing employee fails before writing", async () => {
+  const { ui, log } = fakeUi([true, true], "apply");
+  const { sap, apply } = fakeSap({ employeeId: undefined, assignments: [] });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.ok(
+    log.error.mock.calls.some((call) =>
+      /Could not determine the SAP personnel number/.test(String(call.arguments[0])),
+    ),
+  );
+});
+
+test("a dry run never asks for a task", async () => {
+  const { ui, select } = fakeUi([true, true], "dry-run");
+  const { sap, apply } = fakeSap({
+    assignments: [CANDIDATE, { assignment: {}, label: "Second" }],
+  });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 1);
+  assert.equal(apply.mock.callCount(), 0);
+});
+
 const SAP_ERRORS: Array<[Error, RegExp]> = [
   [
-    new ConfigError("Missing required configuration: EMPLOYEE_ID", ["EMPLOYEE_ID"]),
-    /^Configuration error: Missing required configuration: EMPLOYEE_ID$/,
+    new ConfigError("Missing required configuration: S4_HOST", ["S4_HOST"]),
+    /^Configuration error: Missing required configuration: S4_HOST$/,
   ],
+  [new SapEmployeeError(), /^Could not determine the SAP personnel number/],
+  [new SapAssignmentError(), /^SAP returned no task assignment/],
   [new BrowserAuthError("Login was not completed within 300 seconds."), /^Login was not completed/],
   [new SapTransportError("SAP GET failed: fetch failed"), /^SAP GET failed/],
   [new SapRequestError(500, "boom"), /^SAP request failed with HTTP 500$/],
