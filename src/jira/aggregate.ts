@@ -1,6 +1,6 @@
 import type { RawRow } from "./types.ts";
 
-export const NOTE_MAX_LENGTH = 255;
+export const NOTE_MAX_LENGTH = 40;
 const ELLIPSIS = "...";
 
 export interface DayItem {

@@ -200,14 +200,18 @@ test("uses the terminal width by default and falls back to 80 without one", () =
   const stdout = process.stdout as { columns?: number };
   const columns = stdout.columns;
   try {
-    stdout.columns = 120;
-    const wide = renderSummary(longNotePreview("word ".repeat(80)), { color: false });
-    assert.ok(tableLines(wide).some((line) => line.length > 80));
-    assert.ok(tableLines(wide).every((line) => line.length <= 120));
+    stdout.columns = 70;
+    const narrow = renderSummary(longNotePreview("word ".repeat(80)), { color: false });
+    assert.ok(tableLines(narrow).some((line) => line.length > 60));
+    assert.ok(tableLines(narrow).every((line) => line.length <= 70));
 
     stdout.columns = undefined;
     const fallback = renderSummary(longNotePreview("word ".repeat(80)), { color: false });
     assert.ok(tableLines(fallback).every((line) => line.length <= 80));
+    assert.ok(
+      Math.max(...tableLines(fallback).map((line) => line.length)) >
+        Math.max(...tableLines(narrow).map((line) => line.length)),
+    );
   } finally {
     stdout.columns = columns;
   }

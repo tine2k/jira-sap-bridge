@@ -76,6 +76,21 @@ test("truncates the note at the cap without splitting a segment", () => {
   assert.ok(day.truncatedKeys.every((key) => !day.note.includes(`${key}:`)));
 });
 
+test("caps the note at the 40-character SAP LTXA1 limit", () => {
+  const day = aggregateDays([
+    row({ issueKey: "WBISBIT-19457", description: "Umsetzung" }),
+    row({ issueKey: "WBISBIT-14164", description: "Daily" }),
+    row({ issueKey: "WBISBIT-14166", description: "DHW Meetings" }),
+    row({ issueKey: "WBISBIT-19206", description: "Analyse und Umsetzung" }),
+  ])[0];
+
+  assert.ok(day !== undefined);
+  assert.equal(NOTE_MAX_LENGTH, 40);
+  assert.ok(day.note.length <= 40);
+  assert.equal(day.note, "WBISBIT-19457: Umsetzung");
+  assert.deepEqual(day.truncatedKeys, ["WBISBIT-14164", "WBISBIT-14166", "WBISBIT-19206"]);
+});
+
 test("keeps a readable prefix when the first segment alone is too long", () => {
   const day = aggregateDays([
     row({ issueKey: "DEMO-1", description: "x".repeat(400) }),
