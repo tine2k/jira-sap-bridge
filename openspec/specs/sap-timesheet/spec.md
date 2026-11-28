@@ -46,7 +46,7 @@ The tool SHALL use the authenticated session only in memory for the run and SHAL
 
 ### Requirement: Create imported daily entries
 
-The monthly import SHALL create at most one SAP time entry per preview day through the same entry data model, using the employee, data entry profile, and accounting assignment configuration. It SHALL create entries only after the user confirms the apply step and SHALL NOT update or delete an existing entry.
+The monthly import SHALL create at most one SAP time entry per preview day through the same entry data model, using the employee, data entry profile, and accounting assignment configuration. It SHALL create entries only after the user confirms the apply step or chooses the semi-dry run, which allows at most one entry, and SHALL NOT update or delete an existing entry.
 
 #### Scenario: Import creates a daily entry
 
@@ -60,5 +60,10 @@ The monthly import SHALL create at most one SAP time entry per preview day throu
 
 #### Scenario: No import write without confirmation
 
-- **WHEN** the user has not confirmed the apply step or chose a dry run
+- **WHEN** the user has not confirmed the apply step, chosen the semi-dry run, or chose a dry run
 - **THEN** no create request is sent and no entry is created
+
+#### Scenario: Semi-dry run creates one entry
+
+- **WHEN** the user chooses the semi-dry run
+- **THEN** only the earliest eligible preview day produces a create request
