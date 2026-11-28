@@ -231,7 +231,7 @@ export async function runImport(
 
   const proceed = await ui.confirm({
     message: "Compare with SAP?",
-    initialValue: false,
+    initialValue: true,
   });
 
   if (ui.isCancel(proceed) || proceed !== true) {

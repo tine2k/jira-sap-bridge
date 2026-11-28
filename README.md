@@ -37,7 +37,7 @@ npm run import
 - Then it shows the month and its date range and asks you to confirm; declining or cancelling sends no worklog search.
 - It reads that month for the token owner: `POST /rest/tempo-timesheets/4/worklogs/search` returns the worklogs, filtered with the worker key from the identity lookup.
 - The preview shows one row per day with summed hours, the number of worklogs, and a note built from issue keys and comments (`KEY: comment, comment; KEY2: comment`). A worklog without a comment contributes only its issue key.
-- After the preview it asks whether to compare with SAP. Declining exits after the preview; confirming logs in through the browser, reads the month for `EMPLOYEE_ID`, and prints the recorded hours next to the hours the import would insert.
+- After the preview it asks whether to compare with SAP, defaulting to Yes. Declining exits after the preview; confirming logs in through the browser, reads the month for `EMPLOYEE_ID`, and prints the recorded hours next to the hours the import would insert.
 - After the comparison it asks whether to apply all hours, offering **Apply**, **Semi-dry run**, **Dry run**, and **Cancel**. Dry run is the default and changes nothing in SAP.
 - Semi-dry run writes only the first day that would be applied, so one real SAP entry confirms the write path while the rest of the month stays untouched. It reports the created day, the days already recorded in SAP, and the days left unwritten.
 - Apply creates one SAP entry per preview day, using the day's aggregated hours and note plus `ENTRY_PROFILE` and `ENTRY_EXTRA_DATA_FIELDS`. Days that already have a SAP entry are skipped and reported instead of being written twice. If a day totals more than 24 hours, nothing is written and the day is named.

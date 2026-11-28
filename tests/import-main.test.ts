@@ -79,7 +79,7 @@ function fakeUi(confirms: Array<boolean | symbol> = [], applyChoice: "apply" | "
     }
     throw new Error(`Unexpected select: ${options.message ?? ""}`);
   });
-  const confirm = mock.fn(async (_options: { message?: string }) => {
+  const confirm = mock.fn(async (_options: { message?: string; initialValue?: boolean }) => {
     events.push("confirm");
     return answers.shift() ?? false;
   });
@@ -270,6 +270,25 @@ test("fails on missing Jira settings before prompting", async () => {
     if (host !== undefined) process.env.JIRA_HOST = host;
     if (pat !== undefined) process.env.JIRA_PAT = pat;
   }
+});
+
+test("defaults the comparison prompt to Yes", async () => {
+  let opened = 0;
+  const { ui, confirm } = fakeUi([true, false]);
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => {
+      opened += 1;
+      return fakeSap().sap;
+    },
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(confirm.mock.callCount(), 2);
+  assert.equal(confirm.mock.calls[1]?.arguments[0]?.initialValue, true);
+  assert.equal(opened, 0);
 });
 
 test("declining the comparison exits after the preview", async () => {
