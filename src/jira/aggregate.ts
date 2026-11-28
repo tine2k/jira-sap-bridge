@@ -16,9 +16,10 @@ export interface DayEntry {
   hours: string;
   entryCount: number;
   items: DayItem[];
+  /** Full note for the preview, listing every issue key. */
   note: string;
-  /** Issue keys omitted because the note hit the length cap. */
-  truncatedKeys: string[];
+  /** Note sent to SAP, capped at the `LTXA1` length limit. */
+  sapNote: string;
 }
 
 export function formatHours(minutes: number): string {
@@ -26,47 +27,25 @@ export function formatHours(minutes: number): string {
   return String(hours);
 }
 
-function buildNote(items: DayItem[]): { note: string; truncatedKeys: string[] } {
-  const segments = items.map((item) =>
-    item.descriptions.length > 0
-      ? `${item.issueKey}: ${item.descriptions.join(", ")}`
-      : item.issueKey,
-  );
+function buildNote(items: DayItem[]): string {
+  return items.map((item) => item.issueKey).join(", ");
+}
 
-  let note = "";
-  const truncatedKeys: string[] = [];
-
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index] ?? "";
-    const candidate = note.length === 0 ? segment : `${note}; ${segment}`;
-
-    if (candidate.length <= NOTE_MAX_LENGTH) {
-      note = candidate;
-      continue;
-    }
-
-    for (let remaining = index; remaining < items.length; remaining += 1) {
-      const item = items[remaining];
-      if (item !== undefined) {
-        truncatedKeys.push(item.issueKey);
-      }
-    }
-
-    // A single leading segment can exceed the cap on its own; keep a readable
-    // prefix rather than an empty note.
-    if (note.length === 0 && segment.length > NOTE_MAX_LENGTH) {
-      note = `${segment.slice(0, NOTE_MAX_LENGTH - ELLIPSIS.length)}${ELLIPSIS}`;
-    }
-    break;
+/** The SAP `LTXA1` copy of the note, cut with `...` when it exceeds the limit. */
+function capNote(note: string): string {
+  if (note.length <= NOTE_MAX_LENGTH) {
+    return note;
   }
 
-  return { note, truncatedKeys };
+  // A cut can land on the separator between two keys; trim it so the note does
+  // not end with a dangling comma before the ellipsis.
+  const prefix = note.slice(0, NOTE_MAX_LENGTH - ELLIPSIS.length).replace(/[\s,]+$/u, "");
+  return `${prefix}${ELLIPSIS}`;
 }
 
 /**
  * Groups rows by calendar work date, sums minutes, then groups each day by
- * issue key. Descriptions for one key are joined with ", ", and keys with "; "
- * in first-seen order. An entry without a description contributes only its key.
+ * issue key. The note lists the day's issue keys joined with ", ".
  */
 export function aggregateDays(rows: RawRow[]): DayEntry[] {
   const byDate = new Map<string, { minutes: number; entryCount: number; keys: Map<string, string[]> }>();
@@ -97,7 +76,7 @@ export function aggregateDays(rows: RawRow[]): DayEntry[] {
         issueKey,
         descriptions,
       }));
-      const { note, truncatedKeys } = buildNote(items);
+      const note = buildNote(items);
 
       return {
         date,
@@ -106,7 +85,7 @@ export function aggregateDays(rows: RawRow[]): DayEntry[] {
         entryCount: day.entryCount,
         items,
         note,
-        truncatedKeys,
+        sapNote: capNote(note),
       };
     });
 }

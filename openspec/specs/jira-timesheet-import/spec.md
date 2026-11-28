@@ -191,7 +191,7 @@ The tool SHALL report a rejected token as an authentication failure naming `JIRA
 
 ### Requirement: Daily aggregation by work date
 
-The tool SHALL group entries by calendar work date, SHALL sum their durations, SHALL group the day's entries by issue key, and SHALL build the note as `KEY: description, description; KEY2: description`. An entry with an empty description SHALL contribute only its issue key to the note.
+The tool SHALL group entries by calendar work date, SHALL sum their durations, SHALL group the day's entries by issue key, and SHALL build the note by joining the day's distinct issue keys with `, ` in first-seen order. Descriptions SHALL NOT be part of the note.
 
 #### Scenario: Several entries on one day are summed
 
@@ -200,17 +200,47 @@ The tool SHALL group entries by calendar work date, SHALL sum their durations, S
 
 #### Scenario: Repeated issue key is merged
 
-- **WHEN** the same issue key appears twice on one day with different descriptions
-- **THEN** the key appears once and its descriptions are joined with a comma
+- **WHEN** the same issue key appears twice on one day
+- **THEN** the key appears once in the note
+
+#### Scenario: Keys are joined with a comma
+
+- **WHEN** a day holds worklogs for `DEMO-9`, `DEMO-2`, and `DEMO-9`
+- **THEN** the note is `DEMO-9, DEMO-2`
+
+#### Scenario: Descriptions are left out of the note
+
+- **WHEN** a day's worklogs carry descriptions
+- **THEN** the note contains only the issue keys and no description text
 
 #### Scenario: Empty description contributes only the key
 
 - **WHEN** an entry has an empty description
 - **THEN** its note segment contains the issue key without a description
 
+### Requirement: Note length limit
+
+The tool SHALL send SAP a day note of 40 characters or fewer, matching the `LTXA1` field. When the joined issue keys exceed the limit, the note sent to SAP SHALL be cut so that it ends with `...` and still fits within 40 characters. The preview table SHALL keep showing the full, uncut note.
+
+#### Scenario: Keys fit the limit
+
+- **WHEN** a day's joined issue keys are at most 40 characters
+- **THEN** the note sent to SAP contains every key, separated by `, `
+
+#### Scenario: Keys exceed the limit
+
+- **WHEN** a day's joined issue keys exceed 40 characters
+- **THEN** the note sent to SAP is cut and ends with `...`, and its length is at most 40 characters
+- **THEN** the preview shows the full note with every issue key
+
+#### Scenario: Cut does not end with a separator
+
+- **WHEN** the cut falls on the `, ` between two keys
+- **THEN** the note sent to SAP does not end with a dangling comma before the `...`
+
 ### Requirement: Monthly preview summary
 
-Before any SAP interaction, the tool SHALL display a per-day table containing the date and weekday, summed hours, entry count, and aggregated description, together with the selected month, total hours, and the number of days with entries. The table SHALL start with a blank spanning row containing a left-aligned, colored `Week <ISO week number>` title for the first day and repeat it at each week change. Week titles SHALL draw no horizontal rule and never appear after the last day.
+Before any SAP interaction, the tool SHALL display a per-day table containing the date and weekday, summed hours, entry count, and day note, together with the selected month, total hours, and the number of days with entries. The table SHALL start with a blank spanning row containing a left-aligned, colored `Week <ISO week number>` title for the first day and repeat it at each week change. Week titles SHALL draw no horizontal rule and never appear after the last day.
 
 #### Scenario: Summary reflects the worklogs
 
@@ -221,6 +251,16 @@ Before any SAP interaction, the tool SHALL display a per-day table containing th
 
 - **WHEN** the month read returns zero worklogs
 - **THEN** the tool reports that no hours were found and shows no day table
+
+#### Scenario: Note column shows the day's issue keys
+
+- **WHEN** a day holds worklogs for `DEMO-9` and `DEMO-2`
+- **THEN** that day's table row shows the note `DEMO-9, DEMO-2`
+
+#### Scenario: Note column shows every key when the SAP note is capped
+
+- **WHEN** a day's joined issue keys exceed the 40-character SAP note limit
+- **THEN** that day's table row shows the full note with every issue key
 
 #### Scenario: A new calendar week starts
 
@@ -249,7 +289,7 @@ Before any SAP interaction, the tool SHALL display a per-day table containing th
 
 ### Requirement: Monthly preview warnings
 
-The preview SHALL warn about weekend entries, days above twelve hours, days above twenty-four hours, and description truncation.
+The preview SHALL warn about weekend entries, days above twelve hours, and days above twenty-four hours. It SHALL NOT warn about note truncation.
 
 #### Scenario: Weekend entry
 
@@ -268,8 +308,8 @@ The preview SHALL warn about weekend entries, days above twelve hours, days abov
 
 #### Scenario: Description is truncated
 
-- **WHEN** an aggregated description exceeds the SAP note length limit
-- **THEN** the preview truncates it and states which issue keys were affected
+- **WHEN** an aggregated note exceeds the SAP note length limit
+- **THEN** the preview shows the full note, marks the SAP note with `...`, and adds no truncation warning
 
 ### Requirement: Read-only behaviour
 

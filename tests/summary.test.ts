@@ -149,19 +149,22 @@ test("colors the week title and draws no horizontal rule", () => {
   assert.equal(coloredMarker.replace(ANSI, "").length, plainMarker.length);
 });
 
-function longNotePreview(note: string) {
+/** Four keys whose comma-joined note is exactly the 40-character SAP limit. */
+const MAX_NOTE_KEYS = ["DEMO-1234", "DEMO-5678", "DEMO-9012", "DEMO-34"];
+
+function longNotePreview(keys: string[]) {
   return buildPreview({
     range: RANGE,
-    rows: [row({ issueKey: "DEMO-1", description: note, workDate: "2026-11-02", minutes: 60 })],
+    rows: keys.map((issueKey) => row({ issueKey, workDate: "2026-11-02", minutes: 60 })),
   });
 }
 
-function longWeekPreview(note: string) {
+function longWeekPreview(keys: string[]) {
   return buildPreview({
     range: RANGE,
     rows: [
-      row({ issueKey: "DEMO-1", description: note, workDate: "2026-11-06", minutes: 60 }),
-      row({ issueKey: "DEMO-2", description: note, workDate: "2026-11-09", minutes: 60 }),
+      ...keys.map((issueKey) => row({ issueKey, workDate: "2026-11-06", minutes: 60 })),
+      ...keys.map((issueKey) => row({ issueKey: `${issueKey}X`, workDate: "2026-11-09", minutes: 60 })),
     ],
   });
 }
@@ -171,7 +174,7 @@ function tableLines(text: string): string[] {
 }
 
 test("sizes the table to an explicit width and keeps every line within it", () => {
-  const text = renderSummary(longNotePreview("word ".repeat(80)), { color: false, width: 80 });
+  const text = renderSummary(longNotePreview(MAX_NOTE_KEYS), { color: false, width: 80 });
   for (const line of tableLines(text)) {
     assert.ok(line.length <= 80, `line is ${line.length} columns: ${line}`);
   }
@@ -180,7 +183,7 @@ test("sizes the table to an explicit width and keeps every line within it", () =
 test("keeps week markers on one line within narrow and wide widths", () => {
   for (const width of [70, 160]) {
     for (const color of [false, true]) {
-      const text = renderSummary(longWeekPreview("word ".repeat(80)), { color, width });
+      const text = renderSummary(longWeekPreview(MAX_NOTE_KEYS), { color, width });
       for (const line of tableLines(text)) {
         assert.ok(line.length <= width, `line is ${line.length} columns at width ${width}: ${line}`);
       }
@@ -201,12 +204,12 @@ test("uses the terminal width by default and falls back to 80 without one", () =
   const columns = stdout.columns;
   try {
     stdout.columns = 70;
-    const narrow = renderSummary(longNotePreview("word ".repeat(80)), { color: false });
+    const narrow = renderSummary(longNotePreview(MAX_NOTE_KEYS), { color: false });
     assert.ok(tableLines(narrow).some((line) => line.length > 60));
     assert.ok(tableLines(narrow).every((line) => line.length <= 70));
 
     stdout.columns = undefined;
-    const fallback = renderSummary(longNotePreview("word ".repeat(80)), { color: false });
+    const fallback = renderSummary(longNotePreview(MAX_NOTE_KEYS), { color: false });
     assert.ok(tableLines(fallback).every((line) => line.length <= 80));
     assert.ok(
       Math.max(...tableLines(fallback).map((line) => line.length)) >
@@ -218,14 +221,23 @@ test("uses the terminal width by default and falls back to 80 without one", () =
 });
 
 test("keeps a short table compact instead of stretching to the width", () => {
-  const text = renderSummary(longNotePreview("Daily"), { color: false, width: 120 });
+  const text = renderSummary(longNotePreview(["DEMO-1"]), { color: false, width: 120 });
   assert.ok(tableLines(text).every((line) => line.length < 60));
 });
 
 test("keeps a note on one line when the terminal is wide enough", () => {
-  const text = renderSummary(longNotePreview("word ".repeat(20)), { color: false, width: 160 });
+  const text = renderSummary(longNotePreview(MAX_NOTE_KEYS), { color: false, width: 160 });
   assert.equal(tableLines(text).length, 4);
-  assert.match(text, /DEMO-1:/);
+  assert.match(text, /DEMO-1234, DEMO-5678, DEMO-9012, DEMO-34/);
+});
+
+test("shows the full note even when the SAP note is capped", () => {
+  const text = renderSummary(longNotePreview([...MAX_NOTE_KEYS, "DEMO-56"]), {
+    color: false,
+    width: 160,
+  });
+  assert.match(text, /DEMO-1234, DEMO-5678, DEMO-9012, DEMO-34, DEMO-56/);
+  assert.doesNotMatch(text, /\.\.\./);
 });
 
 test("renders no day table for an empty month", () => {

@@ -23,8 +23,8 @@ function day(date: string, hours: string, minutes = Math.round(Number(hours) * 6
     hours,
     entryCount: 1,
     items: [],
-    note: `note ${date}`,
-    truncatedKeys: [],
+    note: `full ${date}`,
+    sapNote: `note ${date}`,
   };
 }
 

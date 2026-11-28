@@ -121,12 +121,14 @@ test("distinguishes a long day from an impossible day", () => {
   assert.ok(!impossible.warnings.some((warning) => warning.kind === "long-day"));
 });
 
-test("warns when a day's note is truncated", () => {
+test("does not warn when a day's note is cut", () => {
   const rows = Array.from({ length: 20 }, (_, index) =>
-    row({ issueKey: `DEMO-${index}`, description: "a fairly long description" }),
+    row({ issueKey: `DEMO-${index}`, minutes: 10 }),
   );
   const preview = buildPreview({ range: RANGE, rows });
-  assert.ok(preview.warnings.some((warning) => warning.kind === "truncated-note"));
+  assert.ok(preview.days[0]?.sapNote.endsWith("..."));
+  assert.ok((preview.days[0]?.note.length ?? 0) > 40);
+  assert.ok(preview.warnings.every((warning) => !/truncat/i.test(warning.message)));
 });
 
 test("formats month labels", () => {

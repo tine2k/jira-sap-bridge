@@ -16,7 +16,7 @@ function day(date: string, hours: string): DayEntry {
     entryCount: 1,
     items: [],
     note: "",
-    truncatedKeys: [],
+    sapNote: "",
   };
 }
 

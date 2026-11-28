@@ -7,8 +7,7 @@ export type PreviewWarningKind =
   | "row"
   | "weekend"
   | "long-day"
-  | "invalid-day"
-  | "truncated-note";
+  | "invalid-day";
 
 export interface PreviewWarning {
   kind: PreviewWarningKind;
@@ -119,13 +118,6 @@ export function buildPreview(input: PreviewInput): Preview {
         kind: "long-day",
         date: day.date,
         message: `${day.date} totals ${day.hours} h, above a normal ${formatHoursFromMinutes(LONG_DAY_MINUTES)} h day.`,
-      });
-    }
-    if (day.truncatedKeys.length > 0) {
-      warnings.push({
-        kind: "truncated-note",
-        date: day.date,
-        message: `${day.date} note was truncated; omitted issue keys: ${day.truncatedKeys.join(", ")}.`,
       });
     }
   }

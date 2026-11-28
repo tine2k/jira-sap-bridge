@@ -128,7 +128,7 @@ export async function applyPlan(session: SapMonthSession, plan: ApplyPlan): Prom
       entryDate: day.date,
       entryHours: day.hours,
       profile: session.profile,
-      note: day.note,
+      note: day.sapNote,
       extraDataFields: session.extraDataFields,
     });
 

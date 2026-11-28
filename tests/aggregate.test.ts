@@ -26,13 +26,13 @@ test("sums a day's entries and counts them", () => {
   assert.equal(days[0]?.entryCount, 4);
 });
 
-test("merges descriptions for the same issue key", () => {
+test("lists each issue key once in the note", () => {
   const days = aggregateDays([
     row({ issueKey: "DEMO-1", description: "Daily" }),
     row({ issueKey: "DEMO-1", description: "Refinement" }),
     row({ issueKey: "DEMO-2", description: "Build" }),
   ]);
-  assert.equal(days[0]?.note, "DEMO-1: Daily, Refinement; DEMO-2: Build");
+  assert.equal(days[0]?.note, "DEMO-1, DEMO-2");
 });
 
 test("contributes only the issue key when the description is empty", () => {
@@ -41,12 +41,13 @@ test("contributes only the issue key when the description is empty", () => {
   assert.deepEqual(days[0]?.items, [{ issueKey: "DEMO-1", descriptions: [] }]);
 });
 
-test("does not invent a description for an empty one beside a real one", () => {
+test("leaves descriptions out of the note", () => {
   const days = aggregateDays([
     row({ issueKey: "DEMO-1", description: "Daily" }),
     row({ issueKey: "DEMO-1", description: "   " }),
   ]);
-  assert.equal(days[0]?.note, "DEMO-1: Daily");
+  assert.equal(days[0]?.note, "DEMO-1");
+  assert.deepEqual(days[0]?.items, [{ issueKey: "DEMO-1", descriptions: ["Daily"] }]);
 });
 
 test("preserves first-seen issue key order", () => {
@@ -59,24 +60,10 @@ test("preserves first-seen issue key order", () => {
     days[0]?.items.map((item) => item.issueKey),
     ["DEMO-9", "DEMO-2", "DEMO-5"],
   );
+  assert.equal(days[0]?.note, "DEMO-9, DEMO-2, DEMO-5");
 });
 
-test("truncates the note at the cap without splitting a segment", () => {
-  const rows = Array.from({ length: 20 }, (_, index) =>
-    row({
-      issueKey: `DEMO-${index}`,
-      description: "a fairly long description",
-    }),
-  );
-  const day = aggregateDays(rows)[0];
-  assert.ok(day !== undefined);
-  assert.ok(day.note.length <= NOTE_MAX_LENGTH);
-  assert.ok(day.truncatedKeys.length > 0);
-  assert.ok(day.note.endsWith("description"));
-  assert.ok(day.truncatedKeys.every((key) => !day.note.includes(`${key}:`)));
-});
-
-test("caps the note at the 40-character SAP LTXA1 limit", () => {
+test("caps the SAP note at the 40-character LTXA1 limit and keeps the full note", () => {
   const day = aggregateDays([
     row({ issueKey: "WBISBIT-19457", description: "Umsetzung" }),
     row({ issueKey: "WBISBIT-14164", description: "Daily" }),
@@ -86,20 +73,33 @@ test("caps the note at the 40-character SAP LTXA1 limit", () => {
 
   assert.ok(day !== undefined);
   assert.equal(NOTE_MAX_LENGTH, 40);
-  assert.ok(day.note.length <= 40);
-  assert.equal(day.note, "WBISBIT-19457: Umsetzung");
-  assert.deepEqual(day.truncatedKeys, ["WBISBIT-14164", "WBISBIT-14166", "WBISBIT-19206"]);
+  assert.equal(
+    day.note,
+    "WBISBIT-19457, WBISBIT-14164, WBISBIT-14166, WBISBIT-19206",
+  );
+  assert.equal(day.sapNote, "WBISBIT-19457, WBISBIT-14164, WBISBIT...");
+  assert.ok(day.sapNote.length <= 40);
+  assert.ok(day.sapNote.endsWith("..."));
 });
 
-test("keeps a readable prefix when the first segment alone is too long", () => {
-  const day = aggregateDays([
-    row({ issueKey: "DEMO-1", description: "x".repeat(400) }),
-    row({ issueKey: "DEMO-2", description: "never fits" }),
-  ])[0];
+test("does not leave a dangling comma before the ellipsis", () => {
+  const longKey = `DEMO-${"1".repeat(31)}`;
+  const day = aggregateDays([row({ issueKey: longKey }), row({ issueKey: "DEMO-2" })])[0];
+
   assert.ok(day !== undefined);
-  assert.equal(day.note.length, NOTE_MAX_LENGTH);
-  assert.ok(day.note.endsWith("..."));
-  assert.deepEqual(day.truncatedKeys, ["DEMO-1", "DEMO-2"]);
+  assert.equal(day.note, `${longKey}, DEMO-2`);
+  assert.equal(day.sapNote, `${longKey}...`);
+  assert.ok(day.sapNote.length <= NOTE_MAX_LENGTH);
+});
+
+test("cuts a single over-long issue key at the SAP limit only", () => {
+  const issueKey = "DEMO-1".repeat(10);
+  const day = aggregateDays([row({ issueKey })])[0];
+
+  assert.ok(day !== undefined);
+  assert.equal(day.note, issueKey);
+  assert.equal(day.sapNote.length, NOTE_MAX_LENGTH);
+  assert.ok(day.sapNote.endsWith("..."));
 });
 
 test("formats minutes as decimal hours", () => {
