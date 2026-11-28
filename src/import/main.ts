@@ -3,12 +3,15 @@ import * as p from "@clack/prompts";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config.ts";
 import { buildPreview, formatMonthLabel } from "../jira/preview.ts";
-import { loadJiraConfig } from "../jira/config.ts";
+import { loadJiraConfig, type JiraConfig } from "../jira/config.ts";
 import {
+  fetchIdentity,
   fetchMonthWorklogs,
+  greetingNameOf,
   JiraAuthError,
   JiraRequestError,
   JiraTransportError,
+  type JiraIdentity,
 } from "../jira/tempo.ts";
 import type { WorklogReadResult } from "../jira/types.ts";
 import { BrowserAuthError } from "../sap/browser.ts";
@@ -47,6 +50,8 @@ export type Ui = Pick<
 export interface ImportDependencies {
   /** Replaces the SAP month phase in tests; defaults to the real browser flow. */
   openSap?: (range: MonthRange, planned: PlannedTotals) => Promise<MonthSap>;
+  /** Replaces the Jira identity read in tests; defaults to the configured token owner. */
+  fetchIdentity?: () => Promise<JiraIdentity>;
   /** Replaces the Jira read in tests; defaults to the configured Tempo client. */
   fetchWorklogs?: (range: MonthRange) => Promise<WorklogReadResult>;
 }
@@ -123,16 +128,54 @@ export async function runImport(
   ui.intro("Jira hours -> SAP preview");
 
   // Missing Jira settings must fail before the user is asked anything.
-  let fetchWorklogs = deps.fetchWorklogs;
-  if (fetchWorklogs === undefined) {
-    let config;
+  let config: JiraConfig | undefined;
+  function loadConfig(): JiraConfig | null {
+    if (config !== undefined) {
+      return config;
+    }
     try {
       config = loadJiraConfig(process.env);
+      return config;
     } catch (error) {
       reportJiraError(error, ui);
+      return null;
+    }
+  }
+
+  let fetchIdentityFn = deps.fetchIdentity;
+  if (fetchIdentityFn === undefined) {
+    const loaded = loadConfig();
+    if (loaded === null) {
       return EXIT_ERROR;
     }
-    fetchWorklogs = (range: MonthRange) => fetchMonthWorklogs(range, config);
+    const resolved = loaded;
+    fetchIdentityFn = () => fetchIdentity(resolved);
+  }
+
+  // The greeting needs the token owner before the first question, so the
+  // identity lookup happens here and its result is reused for the read.
+  const identitySpinner = ui.spinner();
+  identitySpinner.start("Reading Jira identity");
+  let identity: JiraIdentity;
+  try {
+    identity = await fetchIdentityFn();
+  } catch (error) {
+    identitySpinner.stop("Jira identity read failed.");
+    reportJiraError(error, ui);
+    return EXIT_ERROR;
+  }
+  const greeting = greetingNameOf(identity.displayName);
+  identitySpinner.stop(greeting === null ? "Connected to Jira." : `Hello, ${greeting}.`);
+
+  let fetchWorklogs = deps.fetchWorklogs;
+  if (fetchWorklogs === undefined) {
+    const loaded = loadConfig();
+    if (loaded === null) {
+      return EXIT_ERROR;
+    }
+    const resolved = loaded;
+    const worker = identity;
+    fetchWorklogs = (range: MonthRange) => fetchMonthWorklogs(range, resolved, worker);
   }
 
   const month = defaultMonth(today);

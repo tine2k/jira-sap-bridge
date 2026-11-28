@@ -33,8 +33,9 @@ npm run import
 `npm run import` reads one month of Tempo worklogs from Jira, compares it with SAP, and can apply the reviewed hours.
 
 - The month comes from the calendar day: days 1–10 select the previous month, days 11–31 the current month.
-- Before any request, it shows the month and its date range and asks you to confirm; declining or cancelling sends nothing.
-- It then reads that month for the owner of `JIRA_PAT`: `GET /rest/api/2/myself` supplies the worker key, and `POST /rest/tempo-timesheets/4/worklogs/search` returns the worklogs.
+- It reads the token owner's identity first (`GET /rest/api/2/myself`) and greets them before asking anything. Jira's `displayName` supplies the name: the second whitespace-separated part (`Maier-Moessner Martin` → `Martin`), or the whole value when it has no second part. A missing name means the plain intro.
+- Then it shows the month and its date range and asks you to confirm; declining or cancelling sends no worklog search.
+- It reads that month for the token owner: `POST /rest/tempo-timesheets/4/worklogs/search` returns the worklogs, filtered with the worker key from the identity lookup.
 - The preview shows one row per day with summed hours, the number of worklogs, and a note built from issue keys and comments (`KEY: comment, comment; KEY2: comment`). A worklog without a comment contributes only its issue key.
 - After the preview it asks whether to compare with SAP. Declining exits after the preview; confirming logs in through the browser, reads the month for `EMPLOYEE_ID`, and prints the recorded hours next to the hours the import would insert.
 - After the comparison it asks whether to apply all hours, offering **Apply**, **Dry run**, and **Cancel**. Dry run is the default and changes nothing in SAP.

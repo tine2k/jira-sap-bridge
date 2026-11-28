@@ -44,6 +44,33 @@ export class JiraTransportError extends Error {
 interface JiraUser {
   key?: string;
   name?: string;
+  displayName?: string;
+}
+
+/** The token owner as Jira describes them. */
+export interface JiraIdentity {
+  /** Value the Tempo search filters on. */
+  workerKey: string;
+  /** Jira-formatted name, empty when Jira returns none. */
+  displayName: string;
+}
+
+/**
+ * Takes the greeting name from Jira's `displayName`: the second
+ * whitespace-separated part when there is one, otherwise the whole value.
+ * `displayName` is formatted by the Jira instance's user-name format, so this
+ * is a presentation rule, not a given-name lookup.
+ */
+export function greetingNameOf(displayName: string | undefined): string | null {
+  const trimmed = (displayName ?? "").trim();
+  if (trimmed === "") {
+    return null;
+  }
+  const parts = trimmed.split(/\s+/);
+  if (parts.length >= 2) {
+    return parts[1] ?? null;
+  }
+  return parts[0] ?? null;
 }
 
 interface TempoIssue {
@@ -114,13 +141,13 @@ function parseJson(body: string, path: string): unknown {
   }
 }
 
-function workerKeyOf(body: string): string {
+function identityOf(body: string): JiraIdentity {
   const user = parseJson(body, MYSELF_PATH) as JiraUser;
   const key = (user.key ?? user.name ?? "").trim();
   if (key === "") {
     throw new JiraRequestError(200, body, "Jira /rest/api/2/myself did not return a user key");
   }
-  return key;
+  return { workerKey: key, displayName: (user.displayName ?? "").trim() };
 }
 
 function referenceOf(worklog: TempoWorklog, date: string, index: number): string {
@@ -170,25 +197,34 @@ function toRow(worklog: TempoWorklog): RawRow {
 }
 
 /**
- * Reads the month's worklogs for the owner of the token: one identity lookup
- * so the search can be filtered to that user, then one search per month.
- * Neither request writes anything.
+ * Reads the token owner's identity: one request, no writes. The caller keeps
+ * the result so the month's worklogs can be read without a second lookup.
+ */
+export async function fetchIdentity(
+  config: JiraConfig,
+  fetchImpl: FetchLike = fetch,
+): Promise<JiraIdentity> {
+  const body = await send(config, MYSELF_PATH, { method: "GET" }, fetchImpl);
+  return identityOf(body);
+}
+
+/**
+ * Reads the month's worklogs for an identity already obtained from Jira: one
+ * search per month. The request writes nothing.
  */
 export async function fetchMonthWorklogs(
   range: MonthRange,
   config: JiraConfig,
+  identity: JiraIdentity,
   fetchImpl: FetchLike = fetch,
 ): Promise<WorklogReadResult> {
-  const myself = await send(config, MYSELF_PATH, { method: "GET" }, fetchImpl);
-  const workerKey = workerKeyOf(myself);
-
   const body = await send(
     config,
     SEARCH_PATH,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ from: range.from, to: range.to, worker: [workerKey] }),
+      body: JSON.stringify({ from: range.from, to: range.to, worker: [identity.workerKey] }),
     },
     fetchImpl,
   );
