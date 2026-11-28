@@ -69,7 +69,7 @@ function fakeIdentity(displayName: string = IDENTITY.displayName) {
  * `confirms` are answered in order: first the month question, then the
  * comparison question. A `symbol` answer cancels that prompt.
  */
-function fakeUi(confirms: Array<boolean | symbol> = [], applyChoice: "apply" | "dry-run" | symbol = Symbol("cancel")) {
+function fakeUi(confirms: Array<boolean | symbol> = [], applyChoice: "apply" | "semi-dry-run" | "dry-run" | symbol = Symbol("cancel")) {
   const answers = [...confirms];
   /** Spinner stop messages and prompt triggers, in the order they occur. */
   const events: string[] = [];
@@ -431,6 +431,140 @@ test("--dry-run bypasses the apply prompt and writes nothing", async () => {
   assert.equal(apply.mock.callCount(), 0);
 });
 
+test("semi-dry run from the prompt writes only the first eligible day", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi([true, true], "semi-dry-run");
+  const { sap, apply, reconcile } = fakeSap();
+  let plannedHours = "";
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async (_range, planned) => {
+      plannedHours = planned.hours;
+      return sap;
+    },
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(apply.mock.callCount(), 1);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02"]);
+  assert.deepEqual(plan.skipped, []);
+  assert.match(written[2] ?? "", /Semi-dry run: only the first day was written/);
+  assert.match(written[2] ?? "", /Created 1 entry \u00B7 7 h/);
+  assert.match(written[2] ?? "", /Not written 1 day \u00B7 9 h/);
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.equal(plannedHours, "16");
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
+    "Semi-dry run complete. Only the first day was written to SAP.",
+  ]);
+});
+
+test("semi-dry run writes the earliest day not recorded in SAP", async () => {
+  const { ui } = fakeUi([true, true], "semi-dry-run");
+  const { sap, apply } = fakeSap({
+    comparison: { ...COMPARISON, recordedDates: ["2026-11-02"] },
+  });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-03"]);
+  assert.deepEqual(plan.skipped.map((day) => day.date), ["2026-11-02"]);
+});
+
+test("semi-dry run writes nothing when every day is recorded", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi([true, true], "semi-dry-run");
+  const { sap, apply } = fakeSap({
+    comparison: { ...COMPARISON, recordedDates: ["2026-11-02", "2026-11-03"] },
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes, []);
+  assert.match(written[2] ?? "", /Semi-dry run: nothing was written to SAP/);
+  assert.match(written[2] ?? "", /No entries to create/);
+  assert.match(written[2] ?? "", /Skipped 2 days already recorded in SAP/);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
+    "Semi-dry run complete. Nothing was written to SAP.",
+  ]);
+});
+
+test("a day above 24 h aborts a semi-dry run before any write", async () => {
+  const { ui, log } = fakeUi([true, true], "semi-dry-run");
+  const { sap, apply } = fakeSap();
+  const rows: RawRow[] = [
+    { issueKey: "T-1", description: "Too long", workDate: "2026-11-02", minutes: 25 * 60 },
+  ];
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(rows),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.match(String(log.error.mock.calls.at(-1)?.arguments[0]), /24 h/);
+});
+
+test("a rejected semi-dry write reports every day as unwritten", async () => {
+  const written: string[] = [];
+  const { ui, log } = fakeUi([true, true], "semi-dry-run");
+  const { sap, reconcile } = fakeSap({
+    apply: mock.fn(async () => ({
+      created: [],
+      skipped: [],
+      createdHours: "0",
+      error: new SapRequestError(500, "boom"),
+    })),
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(reconcile.mock.callCount(), 0);
+  assert.match(written[2] ?? "", /Semi-dry run: nothing was written to SAP/);
+  assert.match(written[2] ?? "", /Not written 2 days \u00B7 16 h/);
+  assert.ok(log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))));
+});
+
+test("--semi-dry-run bypasses the apply prompt and writes one day", async () => {
+  const { ui, select } = fakeUi([true, true], "apply");
+  const { sap, apply } = fakeSap();
+
+  const code = await runImport(
+    TODAY,
+    ui,
+    () => {},
+    { fetchIdentity: fakeIdentity(), fetchWorklogs: fakeRead(), openSap: async () => sap },
+    { semiDryRun: true },
+  );
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 0);
+  assert.equal(apply.mock.callCount(), 1);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02"]);
+});
+
 test("a day above 24 h aborts before any write", async () => {
   const { ui, log } = fakeUi([true, true], "apply");
   const { sap, apply } = fakeSap();
@@ -501,9 +635,14 @@ test("reports a transport failure from the read", async () => {
   assert.match(String(log.error.mock.calls[0]?.arguments[0]), /Could not reach/);
 });
 
-test("parses --dry-run and rejects unknown options", () => {
-  assert.deepEqual(parseImportArgs([]), { dryRun: false });
-  assert.deepEqual(parseImportArgs(["--dry-run"]), { dryRun: true });
+test("parses import options and rejects unknown or conflicting options", () => {
+  assert.deepEqual(parseImportArgs([]), { dryRun: false, semiDryRun: false });
+  assert.deepEqual(parseImportArgs(["--dry-run"]), { dryRun: true, semiDryRun: false });
+  assert.deepEqual(parseImportArgs(["--semi-dry-run"]), { dryRun: false, semiDryRun: true });
+  assert.throws(
+    () => parseImportArgs(["--dry-run", "--semi-dry-run"]),
+    /--dry-run and --semi-dry-run cannot be combined/,
+  );
   assert.throws(() => parseImportArgs(["--verbose"]), /Unknown option: --verbose/);
 });
 

@@ -28,6 +28,7 @@ import {
   planApply,
   renderApply,
   renderReconciliation,
+  semiDryPlan,
   totalHoursOf,
   type ApplyDisplay,
   type Reconciliation,
@@ -59,21 +60,34 @@ export interface ImportDependencies {
 export interface ImportOptions {
   /** Skip the apply prompt and plan the entries without writing. */
   dryRun?: boolean;
+  /** Skip the apply prompt and write only the first eligible day. */
+  semiDryRun?: boolean;
 }
 
-/** Accepts only `--dry-run`; anything else is a usage error. */
+export type ImportAction = "apply" | "semi-dry-run" | "dry-run";
+
+/** Accepts `--dry-run` and `--semi-dry-run`; anything else is a usage error. */
 export function parseImportArgs(args: string[]): ImportOptions {
   let dryRun = false;
+  let semiDryRun = false;
 
   for (const arg of args) {
     if (arg === "--dry-run") {
       dryRun = true;
       continue;
     }
+    if (arg === "--semi-dry-run") {
+      semiDryRun = true;
+      continue;
+    }
     throw new Error(`Unknown option: ${arg}`);
   }
 
-  return { dryRun };
+  if (dryRun && semiDryRun) {
+    throw new Error("--dry-run and --semi-dry-run cannot be combined");
+  }
+
+  return { dryRun, semiDryRun };
 }
 
 /** Reports SAP failures in the same wording used for the import UI. */
@@ -245,14 +259,17 @@ export async function runImport(
 
   write(`${renderComparison(sap.comparison, { color: Boolean(process.stdout.isTTY) })}\n\n`);
 
-  let action: "apply" | "dry-run";
+  let action: ImportAction;
   if (options.dryRun === true) {
     action = "dry-run";
+  } else if (options.semiDryRun === true) {
+    action = "semi-dry-run";
   } else {
     const selected = await ui.select({
       message: "Apply all hours to SAP?",
       options: [
         { value: "apply", label: `Apply ${preview.totalHours} h to SAP` },
+        { value: "semi-dry-run", label: "Semi-dry run (insert only the first day)" },
         { value: "dry-run", label: "Dry run (change nothing)" },
         { value: "cancel", label: "Cancel" },
       ],
@@ -263,7 +280,12 @@ export async function runImport(
       ui.outro("Nothing was written to SAP.");
       return EXIT_OK;
     }
-    action = selected === "apply" ? "apply" : "dry-run";
+    action =
+      selected === "apply"
+        ? "apply"
+        : selected === "semi-dry-run"
+          ? "semi-dry-run"
+          : "dry-run";
   }
 
   const plan = planApply(preview.days, sap.comparison.recordedDates);
@@ -277,10 +299,19 @@ export async function runImport(
   }
 
   let display: ApplyDisplay;
-  if (action === "apply") {
+  if (action === "apply" || action === "semi-dry-run") {
+    const writePlan = action === "semi-dry-run" ? semiDryPlan(plan).plan : plan;
     const applySpinner = ui.spinner();
     applySpinner.start("Writing to SAP");
-    const applyResult = await sap.apply(plan);
+    const applyResult = await sap.apply(writePlan);
+    // Report every eligible day the write did not create. For a semi-dry run
+    // this is the rest of the month on success and the whole month when the
+    // single request fails.
+    const createdDates = new Set(applyResult.created.map((day) => day.date));
+    const remaining =
+      action === "semi-dry-run"
+        ? plan.writes.filter((day) => !createdDates.has(day.date))
+        : undefined;
 
     if (applyResult.error !== undefined) {
       applySpinner.stop("SAP write failed.");
@@ -290,6 +321,7 @@ export async function runImport(
             action,
             entries: applyResult.created,
             skipped: applyResult.skipped,
+            remaining,
             hours: applyResult.createdHours,
           },
           { color: Boolean(process.stdout.isTTY) },
@@ -304,6 +336,7 @@ export async function runImport(
       action,
       entries: applyResult.created,
       skipped: applyResult.skipped,
+      remaining,
       hours: applyResult.createdHours,
     };
   } else {
@@ -333,7 +366,11 @@ export async function runImport(
   ui.outro(
     action === "apply"
       ? "Applied the hours to SAP."
-      : "Dry run complete. Nothing was written to SAP.",
+      : action === "semi-dry-run"
+        ? display.entries.length > 0
+          ? "Semi-dry run complete. Only the first day was written to SAP."
+          : "Semi-dry run complete. Nothing was written to SAP."
+        : "Dry run complete. Nothing was written to SAP.",
   );
   return EXIT_OK;
 }

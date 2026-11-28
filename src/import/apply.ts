@@ -23,6 +23,13 @@ export interface ApplyPlan {
   invalid: DayEntry[];
 }
 
+export interface SemiDryPlan {
+  /** The plan limited to the first writable day. */
+  plan: ApplyPlan;
+  /** Writable days beyond the first, left untouched. */
+  remaining: DayEntry[];
+}
+
 export class InvalidDayError extends Error {
   readonly days: DayEntry[];
 
@@ -50,9 +57,11 @@ export interface Reconciliation {
 }
 
 export interface ApplyDisplay {
-  action: "apply" | "dry-run";
+  action: "apply" | "semi-dry-run" | "dry-run";
   entries: DayEntry[];
   skipped: DayEntry[];
+  /** Eligible days a semi-dry run left unwritten. */
+  remaining?: DayEntry[];
   hours: string;
 }
 
@@ -87,6 +96,18 @@ export function planApply(
   }
 
   return plan;
+}
+
+/**
+ * Limits an apply plan to its first writable day so a semi-dry run creates one
+ * entry. Skipped and invalid days are preserved, and the writable days beyond
+ * the first are returned for the report.
+ */
+export function semiDryPlan(plan: ApplyPlan): SemiDryPlan {
+  return {
+    plan: { ...plan, writes: plan.writes.slice(0, 1) },
+    remaining: plan.writes.slice(1),
+  };
 }
 
 /**
@@ -161,12 +182,20 @@ export function renderApply(
 
   if (display.action === "dry-run") {
     lines.push(colors.yellow("Dry run: nothing was written to SAP."));
+  } else if (display.action === "semi-dry-run") {
+    lines.push(
+      colors.yellow(
+        display.entries.length > 0
+          ? "Semi-dry run: only the first day was written."
+          : "Semi-dry run: nothing was written to SAP.",
+      ),
+    );
   }
 
   if (display.entries.length === 0) {
     lines.push(colors.dim("No entries to create."));
   } else {
-    const heading = display.action === "apply" ? "Created" : "Would create";
+    const heading = display.action === "dry-run" ? "Would create" : "Created";
     lines.push(
       `${colors.bold(`${heading} ${display.entries.length} ${entryWord}`)} \u00B7 ` +
         `${colors.bold(`${display.hours} h`)}`,
@@ -183,6 +212,17 @@ export function renderApply(
         `${colors.bold(`${totalHoursOf(display.skipped)} h`)}`,
     );
     for (const day of display.skipped) {
+      lines.push(`  ${formatDayLabel(day.date)} \u00B7 ${day.hours} h`);
+    }
+  }
+
+  if (display.remaining !== undefined && display.remaining.length > 0) {
+    const dayWord = display.remaining.length === 1 ? "day" : "days";
+    lines.push(
+      `${colors.bold(`Not written ${display.remaining.length} ${dayWord}`)} \u00B7 ` +
+        `${colors.bold(`${totalHoursOf(display.remaining)} h`)}`,
+    );
+    for (const day of display.remaining) {
       lines.push(`  ${formatDayLabel(day.date)} \u00B7 ${day.hours} h`);
     }
   }
