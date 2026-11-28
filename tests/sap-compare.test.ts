@@ -73,7 +73,28 @@ test("reads every day of the month for the configured employee", async () => {
     recordedEntries: 0,
     plannedHours: "16",
     plannedEntries: 8,
+    recordedDates: [],
   });
+});
+
+test("lists the days that hold SAP entries", async () => {
+  const comparison = await compareMonth(
+    { year: 2026, month: 11, from: "2026-11-01", to: "2026-11-30" },
+    PLANNED,
+    ENV,
+    {
+      obtainSessionCookie: async () => "COOKIE",
+      createClient: () => ({}) as SapClient,
+      readEntries: async (_client, _employeeId, date) =>
+        date === "2026-11-03" || date === "2026-11-02"
+          ? [{ TimeEntryDataFields: { CATSHOURS: "1" } }]
+          : [],
+    },
+  );
+
+  assert.deepEqual(comparison.recordedDates, ["2026-11-02", "2026-11-03"]);
+  assert.equal(comparison.recordedHours, "2");
+  assert.equal(comparison.recordedEntries, 2);
 });
 
 test("passes the session cookie to the client", async () => {
@@ -127,6 +148,7 @@ test("renders recorded and planned totals", () => {
       recordedEntries: 1,
       plannedHours: "16",
       plannedEntries: 8,
+      recordedDates: [],
     },
     { color: false },
   );

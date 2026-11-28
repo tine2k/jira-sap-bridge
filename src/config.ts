@@ -37,6 +37,13 @@ export interface AddEntryConfig {
 
 export type Config = ConnectionConfig & AddEntryConfig;
 
+/** Entry settings the monthly import needs; date and hours come from the CSV. */
+export interface ImportEntryConfig {
+  employeeId: string;
+  profile: string;
+  extraDataFields: Record<string, unknown>;
+}
+
 function read(env: Env, name: string): string | undefined {
   const value = env[name];
   if (value === undefined) {
@@ -141,6 +148,15 @@ export function loadAddConfig(env: Env = process.env): AddEntryConfig {
     entryHours,
     profile: read(env, "ENTRY_PROFILE") ?? DEFAULT_DATA_ENTRY_PROFILE,
     note: read(env, "ENTRY_NOTE") ?? "openspec entry",
+    extraDataFields: parseJsonObject(env, "ENTRY_EXTRA_DATA_FIELDS"),
+  };
+}
+
+export function loadImportEntryConfig(env: Env = process.env): ImportEntryConfig {
+  const { employeeId } = loadEmployeeConfig(env);
+  return {
+    employeeId,
+    profile: read(env, "ENTRY_PROFILE") ?? DEFAULT_DATA_ENTRY_PROFILE,
     extraDataFields: parseJsonObject(env, "ENTRY_EXTRA_DATA_FIELDS"),
   };
 }

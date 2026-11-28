@@ -33,6 +33,23 @@ test("reflects alternate configuration values", () => {
   );
 });
 
+test("builds a daily import payload from aggregated day values", () => {
+  const payload = buildEntryPayload({
+    employeeId: "4711",
+    entryDate: "2026-11-03",
+    entryHours: "6.5",
+    profile: "S4H_EXT",
+    note: "ABC-1: review, fix; ABC-2: test",
+    extraDataFields: { POSID: "P1" },
+  });
+
+  assert.equal(payload[ENTRY_PROPERTIES.entryDate], "2026-11-03T00:00:00");
+  const fields = payload[ENTRY_PROPERTIES.dataFields] as Record<string, unknown>;
+  assert.equal(fields[DATA_FIELD_PROPERTIES.hours], "6.5");
+  assert.equal(fields[DATA_FIELD_PROPERTIES.note], "ABC-1: review, fix; ABC-2: test");
+  assert.equal(fields.POSID, "P1");
+});
+
 test("merges accounting assignment fields", () => {
   const payload = buildEntryPayload(
     addConfig({ extraDataFields: { POSID: "AT0110012000001.1.10", SEBELN: "4500000216" } }),

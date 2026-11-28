@@ -1,4 +1,3 @@
-import type { AddEntryConfig } from "../config.ts";
 import { formatEntryDate } from "../date.ts";
 
 /**
@@ -19,7 +18,16 @@ export const DATA_FIELD_PROPERTIES = {
   note: "LTXA1",
 } as const;
 
-export function buildEntryPayload(config: AddEntryConfig): Record<string, unknown> {
+export interface EntryInput {
+  employeeId: string;
+  entryDate: string;
+  entryHours: string;
+  profile: string;
+  note: string;
+  extraDataFields: Record<string, unknown>;
+}
+
+export function buildEntryPayload(config: EntryInput): Record<string, unknown> {
   return {
     [ENTRY_PROPERTIES.operation]: "C",
     [ENTRY_PROPERTIES.profile]: config.profile,

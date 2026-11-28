@@ -9,8 +9,23 @@ import { BrowserAuthError } from "../sap/browser.ts";
 import { SapRequestError, SapTransportError } from "../sap/client.ts";
 import { resolveExportDir } from "./config.ts";
 import { ExportDiscoveryError, listExports, type DiscoveredExport } from "./discover.ts";
-import { monthRange, pickDefaultMonth, type CalendarDay, type YearMonth } from "./month.ts";
-import { compareMonth, renderComparison, type SapComparison } from "./sap-compare.ts";
+import {
+  monthRange,
+  pickDefaultMonth,
+  type CalendarDay,
+  type MonthRange,
+  type YearMonth,
+} from "./month.ts";
+import { renderComparison, type PlannedTotals } from "./sap-compare.ts";
+import { openMonthSap, type MonthSap } from "./sap-month.ts";
+import {
+  planApply,
+  renderApply,
+  renderReconciliation,
+  totalHoursOf,
+  type ApplyDisplay,
+  type Reconciliation,
+} from "./apply.ts";
 import { renderSummary } from "./summary.ts";
 
 const EXIT_OK = 0;
@@ -39,8 +54,28 @@ export type Ui = Pick<
 >;
 
 export interface ImportDependencies {
-  /** Replaces the SAP comparison in tests; defaults to the real browser flow. */
-  compare?: typeof compareMonth;
+  /** Replaces the SAP month phase in tests; defaults to the real browser flow. */
+  openSap?: (range: MonthRange, planned: PlannedTotals) => Promise<MonthSap>;
+}
+
+export interface ImportOptions {
+  /** Skip the apply prompt and plan the entries without writing. */
+  dryRun?: boolean;
+}
+
+/** Accepts only `--dry-run`; anything else is a usage error. */
+export function parseImportArgs(args: string[]): ImportOptions {
+  let dryRun = false;
+
+  for (const arg of args) {
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { dryRun };
 }
 
 /** Mirrors the `timesheet` CLI's wording for SAP failures. */
@@ -105,6 +140,7 @@ export async function runImport(
   ui: Ui = p,
   write: (text: string) => void = (text) => process.stdout.write(text),
   deps: ImportDependencies = {},
+  options: ImportOptions = {},
 ): Promise<number> {
   ui.intro("Jira hours -> SAP preview");
 
@@ -157,28 +193,120 @@ export async function runImport(
     return EXIT_OK;
   }
 
-  const compare = deps.compare ?? compareMonth;
+  const planned: PlannedTotals = {
+    hours: preview.totalHours,
+    entries: preview.entryCount,
+  };
+  const openSap =
+    deps.openSap ?? ((target: MonthRange, totals: PlannedTotals) => openMonthSap(target, totals, process.env));
   const sapSpinner = ui.spinner();
   sapSpinner.start("Reading SAP");
-  let comparison: SapComparison;
+  let sap: MonthSap;
   try {
-    comparison = await compare(range, {
-      hours: preview.totalHours,
-      entries: preview.entryCount,
-    });
+    sap = await openSap(range, planned);
   } catch (error) {
     sapSpinner.stop("SAP read failed.");
     reportSapError(error, ui);
     return EXIT_ERROR;
   }
-  sapSpinner.stop(`Read ${comparison.recordedEntries} SAP entries.`);
+  sapSpinner.stop(`Read ${sap.comparison.recordedEntries} SAP entries.`);
 
-  write(`${renderComparison(comparison, { color: Boolean(process.stdout.isTTY) })}\n\n`);
-  ui.outro("Comparison only. Nothing was written to SAP.");
+  write(`${renderComparison(sap.comparison, { color: Boolean(process.stdout.isTTY) })}\n\n`);
+
+  let action: "apply" | "dry-run";
+  if (options.dryRun === true) {
+    action = "dry-run";
+  } else {
+    const selected = await ui.select({
+      message: "Apply all hours to SAP?",
+      options: [
+        { value: "apply", label: `Apply ${preview.totalHours} h to SAP` },
+        { value: "dry-run", label: "Dry run (change nothing)" },
+        { value: "cancel", label: "Cancel" },
+      ],
+      initialValue: "dry-run",
+    });
+
+    if (ui.isCancel(selected) || selected === "cancel") {
+      ui.outro("Nothing was written to SAP.");
+      return EXIT_OK;
+    }
+    action = selected === "apply" ? "apply" : "dry-run";
+  }
+
+  const plan = planApply(preview.days, sap.comparison.recordedDates);
+  if (plan.invalid.length > 0) {
+    for (const day of plan.invalid) {
+      ui.log.error(
+        `${day.date} totals ${day.hours} h, above the 24 h limit. Nothing was written to SAP.`,
+      );
+    }
+    return EXIT_ERROR;
+  }
+
+  let display: ApplyDisplay;
+  if (action === "apply") {
+    const applySpinner = ui.spinner();
+    applySpinner.start("Writing to SAP");
+    const applyResult = await sap.apply(plan);
+
+    if (applyResult.error !== undefined) {
+      applySpinner.stop("SAP write failed.");
+      write(
+        `${renderApply(
+          {
+            action,
+            entries: applyResult.created,
+            skipped: applyResult.skipped,
+            hours: applyResult.createdHours,
+          },
+          { color: Boolean(process.stdout.isTTY) },
+        )}\n\n`,
+      );
+      reportSapError(applyResult.error, ui);
+      return EXIT_ERROR;
+    }
+
+    applySpinner.stop(`Created ${applyResult.created.length} entries.`);
+    display = {
+      action,
+      entries: applyResult.created,
+      skipped: applyResult.skipped,
+      hours: applyResult.createdHours,
+    };
+  } else {
+    display = {
+      action,
+      entries: plan.writes,
+      skipped: plan.skipped,
+      hours: totalHoursOf(plan.writes),
+    };
+  }
+
+  write(`${renderApply(display, { color: Boolean(process.stdout.isTTY) })}\n\n`);
+
+  const reconcileSpinner = ui.spinner();
+  reconcileSpinner.start("Checking SAP totals");
+  let reconciliation: Reconciliation;
+  try {
+    reconciliation = await sap.reconcile();
+  } catch (error) {
+    reconcileSpinner.stop("SAP total check failed.");
+    reportSapError(error, ui);
+    return EXIT_ERROR;
+  }
+  reconcileSpinner.stop("Checked SAP totals.");
+  write(`${renderReconciliation(reconciliation, { color: Boolean(process.stdout.isTTY) })}\n\n`);
+
+  ui.outro(
+    action === "apply"
+      ? "Applied the export to SAP."
+      : "Dry run complete. Nothing was written to SAP.",
+  );
   return EXIT_OK;
 }
 
-export async function main(): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write(
       "npm run import needs an interactive terminal. Run it directly in a terminal, not through a pipe.\n",
@@ -186,8 +314,23 @@ export async function main(): Promise<number> {
     return EXIT_ERROR;
   }
 
+  let options: ImportOptions;
   try {
-    return await runImport(todayFromDate(new Date()), resolveExportDir(process.env));
+    options = parseImportArgs(argv);
+  } catch (error) {
+    p.log.error((error as Error).message);
+    return EXIT_ERROR;
+  }
+
+  try {
+    return await runImport(
+      todayFromDate(new Date()),
+      resolveExportDir(process.env),
+      p,
+      (text) => process.stdout.write(text),
+      {},
+      options,
+    );
   } catch (error) {
     if (error instanceof ExportDiscoveryError || error instanceof ExportParseError) {
       p.log.error(error.message);

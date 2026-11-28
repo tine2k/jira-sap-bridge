@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mock, test } from "node:test";
 import { ConfigError } from "../src/config.ts";
-import { runImport, type Ui } from "../src/import/main.ts";
+import { totalHoursOf, type ApplyPlan } from "../src/import/apply.ts";
+import { parseImportArgs, runImport, type Ui } from "../src/import/main.ts";
+import type { MonthSap } from "../src/import/sap-month.ts";
 import type { SapComparison } from "../src/import/sap-compare.ts";
 import { BrowserAuthError } from "../src/sap/browser.ts";
 import { SapRequestError, SapTransportError } from "../src/sap/client.ts";
@@ -16,10 +18,39 @@ const SAMPLE_FILE = "User_ Maier-Moessner Martin_2026-11-01_2026-11-30.csv";
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
 
-type SelectOptions = { options: Array<{ value: string; label: string }>; initialValue?: string };
+type SelectOptions = {
+  message?: string;
+  options: Array<{ value: string; label: string }>;
+  initialValue?: string;
+};
 
-function fakeUi(choose: (options: SelectOptions) => string, confirmed = false, cancelled = false) {
-  const select = mock.fn(async (options: SelectOptions) => choose(options));
+const COMPARISON: SapComparison = {
+  recordedHours: "4",
+  recordedEntries: 1,
+  plannedHours: "16",
+  plannedEntries: 8,
+  recordedDates: [],
+};
+
+const RECONCILIATION = {
+  sapHours: "16",
+  csvHours: "16",
+  difference: "0",
+  matches: true,
+};
+
+function fakeUi(
+  choose: (options: SelectOptions) => string,
+  confirmed = false,
+  cancelled = false,
+  applyChoice: "apply" | "dry-run" | "cancel" = "cancel",
+) {
+  const select = mock.fn(async (options: SelectOptions) => {
+    if (options.message?.includes("Apply all hours")) {
+      return cancelled ? Symbol("cancel") : applyChoice;
+    }
+    return choose(options);
+  });
   const confirm = mock.fn(async () => confirmed);
   const log = { error: mock.fn(), info: mock.fn(), message: mock.fn(), warn: mock.fn() };
   const outro = mock.fn();
@@ -29,11 +60,23 @@ function fakeUi(choose: (options: SelectOptions) => string, confirmed = false, c
     cancel: mock.fn(),
     select,
     confirm,
-    isCancel: (value: unknown) => cancelled && typeof value === "boolean",
+    isCancel: (value: unknown) =>
+      typeof value === "symbol" || (cancelled && typeof value === "boolean"),
     spinner: () => ({ start: mock.fn(), stop: mock.fn() }),
     log,
   };
   return { ui: ui as unknown as Ui, select, confirm, outro, log };
+}
+
+function fakeSap(overrides: Partial<MonthSap> = {}) {
+  const apply = mock.fn(async (plan: ApplyPlan) => ({
+    created: plan.writes,
+    skipped: plan.skipped,
+    createdHours: totalHoursOf(plan.writes),
+  }));
+  const reconcile = mock.fn(async () => RECONCILIATION);
+  const sap: MonthSap = { comparison: COMPARISON, apply, reconcile, ...overrides };
+  return { sap, apply, reconcile };
 }
 
 async function emptyDir(t: { after: (fn: () => Promise<void>) => void }): Promise<string> {
@@ -118,83 +161,223 @@ test("with the sample export, offers only that file as month and filename and pr
   assert.deepEqual(outro.mock.calls[0]?.arguments, ["Preview only. Nothing was sent to SAP."]);
 });
 
-const COMPARISON: SapComparison = {
-  recordedHours: "4",
-  recordedEntries: 1,
-  plannedHours: "16",
-  plannedEntries: 8,
-};
-
 test("declining the comparison keeps the preview-only exit and skips SAP", async () => {
   const written: string[] = [];
-  let compared = 0;
+  let opened = 0;
   const { ui, confirm, outro } = fakeUi((options) => options.options[0]?.value ?? "", false);
 
   const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
-    compare: async () => {
-      compared += 1;
-      return COMPARISON;
+    openSap: async () => {
+      opened += 1;
+      return fakeSap().sap;
     },
   });
 
   assert.equal(code, EXIT_OK);
   assert.equal(confirm.mock.callCount(), 1);
-  assert.equal(compared, 0);
+  assert.equal(opened, 0);
   assert.equal(written.length, 1);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Preview only. Nothing was sent to SAP."]);
 });
 
 test("a cancelled comparison prompt keeps the preview-only exit and skips SAP", async () => {
   const written: string[] = [];
-  let compared = 0;
+  let opened = 0;
   const { ui, outro } = fakeUi((options) => options.options[0]?.value ?? "", true, true);
 
   const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
-    compare: async () => {
-      compared += 1;
-      return COMPARISON;
+    openSap: async () => {
+      opened += 1;
+      return fakeSap().sap;
     },
   });
 
   assert.equal(code, EXIT_OK);
-  assert.equal(compared, 0);
+  assert.equal(opened, 0);
   assert.equal(written.length, 1);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Preview only. Nothing was sent to SAP."]);
 });
 
-test("a confirmed comparison prints recorded and planned hours", async () => {
+test("a confirmed comparison prints recorded and planned hours, then cancelling writes nothing", async () => {
   const written: string[] = [];
-  const { ui, outro } = fakeUi((options) => options.options[0]?.value ?? "", true);
+  const { ui, outro } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "cancel");
 
   const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
-    compare: async () => COMPARISON,
+    openSap: async () => fakeSap().sap,
   });
 
   assert.equal(code, EXIT_OK);
   assert.equal(written.length, 2);
   assert.match(written[1] ?? "", /SAP recorded: 4 h across 1 entry/);
   assert.match(written[1] ?? "", /Import would insert: 16 h across 8 entries/);
-  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
-    "Comparison only. Nothing was written to SAP.",
-  ]);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was written to SAP."]);
 });
 
 test("a month without SAP entries reports zero recorded hours", async () => {
   const written: string[] = [];
-  const { ui } = fakeUi((options) => options.options[0]?.value ?? "", true);
+  const { ui } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "cancel");
 
   const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
-    compare: async () => ({
-      recordedHours: "0",
-      recordedEntries: 0,
-      plannedHours: "16",
-      plannedEntries: 8,
-    }),
+    openSap: async () =>
+      fakeSap({
+        comparison: {
+          recordedHours: "0",
+          recordedEntries: 0,
+          plannedHours: "16",
+          plannedEntries: 8,
+          recordedDates: [],
+        },
+      }).sap,
   });
 
   assert.equal(code, EXIT_OK);
   assert.match(written[1] ?? "", /SAP recorded: 0 h across 0 entries/);
   assert.match(written[1] ?? "", /Import would insert: 16 h across 8 entries/);
+});
+
+test("applying writes every missing day and reconciles the total", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "apply");
+  const { sap, apply, reconcile } = fakeSap();
+
+  const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(apply.mock.callCount(), 1);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02", "2026-11-03"]);
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.match(written[2] ?? "", /Created 2 entries \u00B7 16 h/);
+  assert.match(written[3] ?? "", /SAP total: 16 h/);
+  assert.match(written[3] ?? "", /CSV total: 16 h/);
+  assert.match(written[3] ?? "", /Totals match/);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Applied the export to SAP."]);
+});
+
+test("skips days that SAP already records", async () => {
+  const { ui } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "apply");
+  const { sap, apply } = fakeSap({
+    comparison: { ...COMPARISON, recordedDates: ["2026-11-02"] },
+  });
+
+  const code = await runImport(TODAY, SAMPLE_DIR, ui, () => {}, {
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
+  assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-03"]);
+  assert.deepEqual(plan.skipped.map((day) => day.date), ["2026-11-02"]);
+});
+
+test("dry run from the prompt plans entries without writing", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "dry-run");
+  const { sap, apply, reconcile } = fakeSap();
+
+  const code = await runImport(TODAY, SAMPLE_DIR, ui, (text) => written.push(text), {
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.match(written[2] ?? "", /Dry run: nothing was written to SAP/);
+  assert.match(written[2] ?? "", /Would create 2 entries \u00B7 16 h/);
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
+    "Dry run complete. Nothing was written to SAP.",
+  ]);
+});
+
+test("--dry-run bypasses the apply prompt and writes nothing", async () => {
+  const { ui, select } = fakeUi(
+    (options) => options.options[0]?.value ?? "",
+    true,
+    false,
+    "apply",
+  );
+  const { sap, apply } = fakeSap();
+
+  const code = await runImport(
+    TODAY,
+    SAMPLE_DIR,
+    ui,
+    () => {},
+    { openSap: async () => sap },
+    { dryRun: true },
+  );
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 1);
+  assert.equal(apply.mock.callCount(), 0);
+});
+
+test("a day above 24 h aborts before any write", async (t) => {
+  const dir = await emptyDir(t);
+  await writeFile(
+    join(dir, "User_ Test Name_2026-11-01_2026-11-30.csv"),
+    [
+      "Issue Key,Issue summary,Hours,Work date,Full name,Period",
+      "T-1,Too long,25,11/2/26,Test Name,1126",
+      "",
+    ].join("\n"),
+  );
+  const { ui, log } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "apply");
+  const { sap, apply } = fakeSap();
+
+  const code = await runImport(TODAY, dir, ui, () => {}, { openSap: async () => sap });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(apply.mock.callCount(), 0);
+  assert.match(String(log.error.mock.calls.at(-1)?.arguments[0]), /24 h/);
+});
+
+test("a rejected write reports what was created and skips reconciliation", async () => {
+  const { ui, log } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "apply");
+  const { sap, reconcile } = fakeSap({
+    apply: mock.fn(async () => ({
+      created: [],
+      skipped: [],
+      createdHours: "0",
+      error: new SapRequestError(500, "boom"),
+    })),
+  });
+
+  const code = await runImport(TODAY, SAMPLE_DIR, ui, () => {}, {
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(reconcile.mock.callCount(), 0);
+  assert.ok(
+    log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))),
+  );
+});
+
+test("a rejected reconciliation exits non-zero", async () => {
+  const { ui, log } = fakeUi((options) => options.options[0]?.value ?? "", true, false, "dry-run");
+  const { sap } = fakeSap({
+    reconcile: mock.fn(async () => {
+      throw new SapTransportError("SAP GET failed: fetch failed");
+    }),
+  });
+
+  const code = await runImport(TODAY, SAMPLE_DIR, ui, () => {}, {
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.ok(
+    log.error.mock.calls.some((call) => /SAP GET failed/.test(String(call.arguments[0]))),
+  );
+});
+
+test("parses --dry-run and rejects unknown options", () => {
+  assert.deepEqual(parseImportArgs([]), { dryRun: false });
+  assert.deepEqual(parseImportArgs(["--dry-run"]), { dryRun: true });
+  assert.throws(() => parseImportArgs(["--verbose"]), /Unknown option: --verbose/);
 });
 
 const SAP_ERRORS: Array<[Error, RegExp]> = [
@@ -213,7 +396,7 @@ for (const [error, pattern] of SAP_ERRORS) {
     const { ui, log } = fakeUi((options) => options.options[0]?.value ?? "", true);
 
     const code = await runImport(TODAY, SAMPLE_DIR, ui, () => {}, {
-      compare: async () => {
+      openSap: async () => {
         throw error;
       },
     });

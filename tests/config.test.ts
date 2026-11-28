@@ -6,6 +6,7 @@ import {
   loadConfig,
   loadConnectionConfig,
   loadEmployeeConfig,
+  loadImportEntryConfig,
 } from "../src/config.ts";
 
 const complete: Record<string, string> = {
@@ -88,6 +89,33 @@ test("parses accounting assignment JSON and rejects non-objects", () => {
 test("reads an employee configuration without entry values", () => {
   assert.deepEqual(loadEmployeeConfig({ EMPLOYEE_ID: "4711" }), { employeeId: "4711" });
   assert.throws(() => loadEmployeeConfig({}), /EMPLOYEE_ID/);
+});
+
+test("reads import entry settings without a date or hours", () => {
+  assert.deepEqual(loadImportEntryConfig({ EMPLOYEE_ID: "4711" }), {
+    employeeId: "4711",
+    profile: "S4H_EXT",
+    extraDataFields: {},
+  });
+
+  assert.deepEqual(
+    loadImportEntryConfig({
+      EMPLOYEE_ID: "4711",
+      ENTRY_PROFILE: "CUSTOM",
+      ENTRY_EXTRA_DATA_FIELDS: '{"POSID":"AT0110012000001.1.10"}',
+    }),
+    {
+      employeeId: "4711",
+      profile: "CUSTOM",
+      extraDataFields: { POSID: "AT0110012000001.1.10" },
+    },
+  );
+
+  assert.throws(() => loadImportEntryConfig({}), /EMPLOYEE_ID/);
+  assert.throws(
+    () => loadImportEntryConfig({ EMPLOYEE_ID: "4711", ENTRY_EXTRA_DATA_FIELDS: "[1]" }),
+    /must be a JSON object/,
+  );
 });
 
 test("normalizes a configured service path", () => {
