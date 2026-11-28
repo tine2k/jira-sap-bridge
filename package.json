@@ -7,7 +7,6 @@
     "node": ">=22"
   },
   "scripts": {
-    "timesheet": "node src/cli.ts",
     "import": "node src/import/main.ts",
     "test": "node --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"

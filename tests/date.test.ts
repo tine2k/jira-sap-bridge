@@ -4,8 +4,6 @@ import {
   enumerateDates,
   formatEntryDate,
   parseCalendarDate,
-  parseODataDate,
-  validateCalendarDate,
 } from "../src/date.ts";
 
 test("parses valid calendar dates", () => {
@@ -17,7 +15,6 @@ test("rejects impossible or malformed dates", () => {
   assert.equal(parseCalendarDate("2026-02-30"), null);
   assert.equal(parseCalendarDate("2025-02-29"), null);
   assert.equal(parseCalendarDate("24.11.2026"), null);
-  assert.throws(() => validateCalendarDate("2026-13-01"), /not a valid YYYY-MM-DD/);
 });
 
 test("formats the work date without a timezone shift", () => {
@@ -33,10 +30,4 @@ test("enumerates an inclusive date range", () => {
   assert.deepEqual(enumerateDates("2026-11-02", "2026-11-02"), ["2026-11-02"]);
   assert.throws(() => enumerateDates("2026-11-03", "2026-11-01"), /ends before it starts/);
   assert.throws(() => enumerateDates("2025-01-01", "2026-12-31"), /exceeds 366 days/);
-});
-
-test("normalizes OData dates", () => {
-  assert.equal(parseODataDate("/Date(1793577600000)/"), "2026-11-02");
-  assert.equal(parseODataDate("2026-11-02T00:00:00"), "2026-11-02");
-  assert.equal(parseODataDate(null), null);
 });

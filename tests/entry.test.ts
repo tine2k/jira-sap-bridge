@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildEntryPayload, DATA_FIELD_PROPERTIES, ENTRY_PROPERTIES } from "../src/sap/entry.ts";
-import { addConfig } from "./helpers.ts";
 
 test("builds the entry payload for a known configuration", () => {
-  const payload = buildEntryPayload(addConfig());
+  const payload = buildEntryPayload({
+    employeeId: "4711",
+    entryDate: "2026-11-24",
+    entryHours: "7.5",
+    profile: "S4H_EXT",
+    note: "probe",
+    extraDataFields: {},
+  });
   assert.deepEqual(payload, {
     TimeEntryOperation: "C",
     DataEntryProfile: "S4H_EXT",
@@ -22,9 +28,14 @@ test("builds the entry payload for a known configuration", () => {
 });
 
 test("reflects alternate configuration values", () => {
-  const payload = buildEntryPayload(
-    addConfig({ employeeId: "9999", entryDate: "2026-01-02", entryHours: "1.25" }),
-  );
+  const payload = buildEntryPayload({
+    employeeId: "9999",
+    entryDate: "2026-01-02",
+    entryHours: "1.25",
+    profile: "S4H_EXT",
+    note: "probe",
+    extraDataFields: {},
+  });
   assert.equal(payload[ENTRY_PROPERTIES.employeeId], "9999");
   assert.equal(payload[ENTRY_PROPERTIES.entryDate], "2026-01-02T00:00:00");
   assert.equal(
@@ -51,9 +62,14 @@ test("builds a daily import payload from aggregated day values", () => {
 });
 
 test("merges accounting assignment fields", () => {
-  const payload = buildEntryPayload(
-    addConfig({ extraDataFields: { POSID: "AT0110012000001.1.10", SEBELN: "4500000216" } }),
-  );
+  const payload = buildEntryPayload({
+    employeeId: "4711",
+    entryDate: "2026-11-24",
+    entryHours: "7.5",
+    profile: "S4H_EXT",
+    note: "probe",
+    extraDataFields: { POSID: "AT0110012000001.1.10", SEBELN: "4500000216" },
+  });
   const fields = payload[ENTRY_PROPERTIES.dataFields] as Record<string, unknown>;
   assert.equal(fields.POSID, "AT0110012000001.1.10");
   assert.equal(fields.SEBELN, "4500000216");

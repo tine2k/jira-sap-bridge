@@ -1,5 +1,3 @@
-import { validateCalendarDate } from "./date.ts";
-
 export type Env = Record<string, string | undefined>;
 
 export const DEFAULT_SERVICE_PATH = "/sap/opu/odata/sap/HCM_CATS_MANAG_V1/";
@@ -25,17 +23,6 @@ export interface ConnectionConfig {
   /** Set after the interactive login; never read from the environment. */
   sessionCookie?: string;
 }
-
-export interface AddEntryConfig {
-  employeeId: string;
-  entryDate: string;
-  entryHours: string;
-  profile: string;
-  note: string;
-  extraDataFields: Record<string, unknown>;
-}
-
-export type Config = ConnectionConfig & AddEntryConfig;
 
 /** Entry settings the monthly import needs; date and hours come from the worklogs. */
 export interface ImportEntryConfig {
@@ -118,40 +105,6 @@ function parseJsonObject(env: Env, name: string): Record<string, unknown> {
   }
 }
 
-export function loadAddConfig(env: Env = process.env): AddEntryConfig {
-  const missing: string[] = [];
-  const employeeId = requireValue(env, "EMPLOYEE_ID", missing);
-  const entryDate = requireValue(env, "ENTRY_DATE", missing);
-  const entryHours = requireValue(env, "ENTRY_HOURS", missing);
-
-  if (missing.length > 0) {
-    throw new ConfigError(`Missing required configuration: ${missing.join(", ")}`, missing);
-  }
-
-  try {
-    validateCalendarDate(entryDate);
-  } catch (error) {
-    throw new ConfigError((error as Error).message);
-  }
-
-  if (!/^\d+(\.\d+)?$/.test(entryHours)) {
-    throw new ConfigError(`ENTRY_HOURS must be a positive decimal number, received "${entryHours}"`);
-  }
-  const hours = Number(entryHours);
-  if (!(hours > 0) || hours > 24) {
-    throw new ConfigError(`ENTRY_HOURS must be greater than 0 and at most 24, received "${entryHours}"`);
-  }
-
-  return {
-    employeeId,
-    entryDate,
-    entryHours,
-    profile: read(env, "ENTRY_PROFILE") ?? DEFAULT_DATA_ENTRY_PROFILE,
-    note: read(env, "ENTRY_NOTE") ?? "openspec entry",
-    extraDataFields: parseJsonObject(env, "ENTRY_EXTRA_DATA_FIELDS"),
-  };
-}
-
 export function loadImportEntryConfig(env: Env = process.env): ImportEntryConfig {
   const { employeeId } = loadEmployeeConfig(env);
   return {
@@ -159,8 +112,4 @@ export function loadImportEntryConfig(env: Env = process.env): ImportEntryConfig
     profile: read(env, "ENTRY_PROFILE") ?? DEFAULT_DATA_ENTRY_PROFILE,
     extraDataFields: parseJsonObject(env, "ENTRY_EXTRA_DATA_FIELDS"),
   };
-}
-
-export function loadConfig(env: Env = process.env): Config {
-  return { ...loadConnectionConfig(env), ...loadAddConfig(env) };
 }

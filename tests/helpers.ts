@@ -1,4 +1,4 @@
-import type { AddEntryConfig, ConnectionConfig } from "../src/config.ts";
+import type { ConnectionConfig } from "../src/config.ts";
 import type { FetchLike } from "../src/sap/client.ts";
 
 export function connection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
@@ -9,18 +9,6 @@ export function connection(overrides: Partial<ConnectionConfig> = {}): Connectio
     browserProfileDir: ".sap-browser-profile",
     browserLoginTimeoutMs: 300000,
     sessionCookie: "SAP_SESSIONID_L54_100=test",
-    ...overrides,
-  };
-}
-
-export function addConfig(overrides: Partial<AddEntryConfig> = {}): AddEntryConfig {
-  return {
-    employeeId: "4711",
-    entryDate: "2026-11-24",
-    entryHours: "7.5",
-    profile: "S4H_EXT",
-    note: "probe",
-    extraDataFields: {},
     ...overrides,
   };
 }

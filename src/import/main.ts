@@ -71,7 +71,7 @@ export function parseImportArgs(args: string[]): ImportOptions {
   return { dryRun };
 }
 
-/** Mirrors the `timesheet` CLI's wording for SAP failures. */
+/** Reports SAP failures in the same wording used for the import UI. */
 function reportSapError(error: unknown, ui: Ui): void {
   if (error instanceof ConfigError) {
     ui.log.error(`Configuration error: ${error.message}`);

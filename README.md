@@ -1,10 +1,6 @@
 # jira-sap-bridge
 
-Small CLI with three operations against SAP CATS (`HCM_CATS_MANAG_V1`):
-
-- `add` — create one time entry
-- `read` — list existing entries for an employee and day/range
-- `import` — read a month of Tempo worklogs from Jira, compare it with SAP, and optionally apply the hours
+Small CLI that imports a month of Tempo worklogs from Jira, compares it with SAP CATS (`HCM_CATS_MANAG_V1`), and optionally applies the hours:
 
 ## Setup
 
@@ -28,23 +24,8 @@ session has expired. Set `SAP_BROWSER_PROFILE` to use another directory.
 
 ## Commands
 
-Create one entry from the `ENTRY_*` settings:
-
 ```bash
-npm run timesheet -- add
-```
-
-Read entries for the configured `ENTRY_DATE` (one day):
-
-```bash
-npm run timesheet -- read
-```
-
-Read a range, or print JSON:
-
-```bash
-npm run timesheet -- read --from 2026-11-01 --to 2026-11-30
-npm run timesheet -- read --json
+npm run import
 ```
 
 ## Monthly import
@@ -111,18 +92,13 @@ Totals differ by 16 h.
 | `SAP_BROWSER_PROFILE` | Browser profile directory (default `.sap-browser-profile`) |
 | `SAP_BROWSER_LOGIN_TIMEOUT_MS` | Login timeout (default 5 minutes) |
 | `EMPLOYEE_ID` | SAP personnel number (`Pernr`) |
-| `ENTRY_DATE` | Day to add, and default day to read |
-| `ENTRY_HOURS` | Hours for the created entry |
 | `ENTRY_PROFILE` | CATS data entry profile (`S4H_EXT`) |
-| `ENTRY_NOTE` | Entry note |
 | `ENTRY_EXTRA_DATA_FIELDS` | JSON assignment fields (PO, WBS, project, …) |
 | `JIRA_HOST` | Jira Data Center base URL (no trailing slash) |
 | `JIRA_PAT` | Personal access token for the Tempo worklog read |
 
 ## Behaviour
 
-- `add` sends exactly one create request per run; it never updates or deletes.
-- `read` is read-only and reports record ID, date, hours, status, and note.
 - `import` reads Jira only after you confirm the month, reads SAP only after you confirm the comparison, and creates entries only after you choose Apply.
 - `import` never writes to Jira or Tempo; dry run, Cancel, and declining the comparison never create, update, or delete a SAP entry.
 - Days that already have a SAP entry are skipped, and the final SAP-versus-preview comparison reports any difference.

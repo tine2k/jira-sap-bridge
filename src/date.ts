@@ -64,18 +64,3 @@ export function enumerateDates(from: string, to: string, maxDays = 366): string[
   }
   return dates;
 }
-
-/** Normalizes an OData v2 date value (`/Date(ms)/` or ISO) to YYYY-MM-DD. */
-export function parseODataDate(value: unknown): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const ticks = /^\/Date\((-?\d+)\)\/$/.exec(value);
-  if (ticks !== null) {
-    return new Date(Number(ticks[1])).toISOString().slice(0, 10);
-  }
-  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
-    return value.slice(0, 10);
-  }
-  return null;
-}
