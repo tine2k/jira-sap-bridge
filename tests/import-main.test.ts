@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { ConfigError } from "../src/config.ts";
-import { totalHoursOf, type ApplyPlan } from "../src/import/apply.ts";
+import { totalHoursOf, type ApplyPlan, type SubmitTarget } from "../src/import/apply.ts";
 import { parseImportArgs, runImport, type Ui } from "../src/import/main.ts";
 import type { MonthSap } from "../src/import/sap-month.ts";
 import {
@@ -39,6 +39,8 @@ const RECONCILIATION = {
   previewHours: "16",
   difference: "0",
   matches: true,
+  unsubmittedEntries: 0,
+  unsubmittedHours: "0",
 };
 
 /** Eight worklogs over two days, sixteen hours in total. */
@@ -76,18 +78,25 @@ function fakeIdentity(displayName: string = IDENTITY.displayName) {
  */
 function fakeUi(
   confirms: Array<boolean | symbol> = [],
-  applyChoice: "apply" | "semi-dry-run" | "dry-run" | symbol = Symbol("cancel"),
+  saveChoice: "save" | "semi-dry-run" | "dry-run" | symbol = Symbol("cancel"),
   taskChoice: string | symbol = "0",
+  submitChoice: "saved" | "whole" | "keep" | symbol = "keep",
 ) {
   const answers = [...confirms];
   /** Spinner stop messages and prompt triggers, in the order they occur. */
   const events: string[] = [];
   const select = mock.fn(async (options: SelectOptions) => {
-    if (options.message?.includes("Apply all hours")) {
-      return applyChoice;
+    if (options.message?.includes("Save all hours")) {
+      return saveChoice;
     }
     if (options.message?.includes("Which SAP task")) {
       return taskChoice;
+    }
+    if (
+      options.message?.includes("Submit the") ||
+      options.message?.includes("were saved before this run")
+    ) {
+      return submitChoice;
     }
     throw new Error(`Unexpected select: ${options.message ?? ""}`);
   });
@@ -128,17 +137,23 @@ function fakeSap(overrides: Partial<MonthSap> = {}) {
     created: plan.writes,
     skipped: plan.skipped,
     createdHours: totalHoursOf(plan.writes),
+    counters: Object.fromEntries(
+      plan.writes.map((entry, index) => [entry.date, `C${index + 1}`]),
+    ),
   }));
+  const submit = mock.fn(async (targets: SubmitTarget[]) => ({ submitted: targets }));
   const reconcile = mock.fn(async () => RECONCILIATION);
   const sap: MonthSap = {
     comparison: COMPARISON,
     employeeId: "4711",
     assignments: [CANDIDATE],
+    unsubmittedBefore: [],
     apply,
+    submit,
     reconcile,
     ...overrides,
   };
-  return { sap, apply, reconcile };
+  return { sap, apply, submit, reconcile };
 }
 
 test("confirms the derived month before reading Jira", async () => {
@@ -368,7 +383,7 @@ test("a confirmed comparison prints recorded and planned hours, then cancelling 
   assert.equal(written.length, 2);
   assert.match(written[1] ?? "", /SAP recorded: 4 h across 1 entry/);
   assert.match(written[1] ?? "", /Import would insert: 16 h across 8 entries/);
-  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was written to SAP."]);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was saved to SAP."]);
 });
 
 test("a month without SAP entries reports zero recorded hours", async () => {
@@ -397,7 +412,7 @@ test("a month without SAP entries reports zero recorded hours", async () => {
 
 test("applying writes every missing day and reconciles the total", async () => {
   const written: string[] = [];
-  const { ui, outro } = fakeUi([true, true], "apply");
+  const { ui, outro } = fakeUi([true, true], "save");
   const { sap, apply, reconcile } = fakeSap();
 
   const code = await runImport(TODAY, ui, (text) => written.push(text), {
@@ -411,15 +426,15 @@ test("applying writes every missing day and reconciles the total", async () => {
   const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
   assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02", "2026-11-03"]);
   assert.equal(reconcile.mock.callCount(), 1);
-  assert.match(written[2] ?? "", /Created 2 entries \u00B7 16 h/);
+  assert.match(written[2] ?? "", /Saved 2 entries \u00B7 16 h/);
   assert.match(written[3] ?? "", /SAP total: 16 h/);
   assert.match(written[3] ?? "", /Preview total: 16 h/);
   assert.match(written[3] ?? "", /Totals match/);
-  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Applied the hours to SAP."]);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Saved the hours to SAP."]);
 });
 
 test("skips days that SAP already records", async () => {
-  const { ui } = fakeUi([true, true], "apply");
+  const { ui } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap({
     comparison: { ...COMPARISON, recordedDates: ["2026-11-02"] },
   });
@@ -449,16 +464,16 @@ test("dry run from the prompt plans entries without writing", async () => {
 
   assert.equal(code, EXIT_OK);
   assert.equal(apply.mock.callCount(), 0);
-  assert.match(written[2] ?? "", /Dry run: nothing was written to SAP/);
-  assert.match(written[2] ?? "", /Would create 2 entries \u00B7 16 h/);
+  assert.match(written[2] ?? "", /Dry run: nothing was saved to SAP/);
+  assert.match(written[2] ?? "", /Would save 2 entries \u00B7 16 h/);
   assert.equal(reconcile.mock.callCount(), 1);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
-    "Dry run complete. Nothing was written to SAP.",
+    "Dry run complete. Nothing was saved to SAP.",
   ]);
 });
 
 test("--dry-run bypasses the apply prompt and writes nothing", async () => {
-  const { ui, select } = fakeUi([true, true], "apply");
+  const { ui, select } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap();
 
   const code = await runImport(
@@ -494,13 +509,13 @@ test("semi-dry run from the prompt writes only the first eligible day", async ()
   const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
   assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02"]);
   assert.deepEqual(plan.skipped, []);
-  assert.match(written[2] ?? "", /Semi-dry run: only the first day was written/);
-  assert.match(written[2] ?? "", /Created 1 entry \u00B7 7 h/);
-  assert.match(written[2] ?? "", /Not written 1 day \u00B7 9 h/);
+  assert.match(written[2] ?? "", /Semi-dry run: only the first day was saved/);
+  assert.match(written[2] ?? "", /Saved 1 entry \u00B7 7 h/);
+  assert.match(written[2] ?? "", /Not saved 1 day \u00B7 9 h/);
   assert.equal(reconcile.mock.callCount(), 1);
   assert.equal(plannedHours, "16");
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
-    "Semi-dry run complete. Only the first day was written to SAP.",
+    "Semi-dry run complete. Only the first day was saved to SAP.",
   ]);
 });
 
@@ -538,11 +553,11 @@ test("semi-dry run writes nothing when every day is recorded", async () => {
   assert.equal(code, EXIT_OK);
   const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
   assert.deepEqual(plan.writes, []);
-  assert.match(written[2] ?? "", /Semi-dry run: nothing was written to SAP/);
-  assert.match(written[2] ?? "", /No entries to create/);
+  assert.match(written[2] ?? "", /Semi-dry run: nothing was saved to SAP/);
+  assert.match(written[2] ?? "", /No entries to save/);
   assert.match(written[2] ?? "", /Skipped 2 days already recorded in SAP/);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
-    "Semi-dry run complete. Nothing was written to SAP.",
+    "Semi-dry run complete. Nothing was saved to SAP.",
   ]);
 });
 
@@ -572,6 +587,7 @@ test("a rejected semi-dry write reports every day as unwritten", async () => {
       created: [],
       skipped: [],
       createdHours: "0",
+      counters: {},
       error: new SapRequestError(500, "boom"),
     })),
   });
@@ -583,14 +599,14 @@ test("a rejected semi-dry write reports every day as unwritten", async () => {
   });
 
   assert.equal(code, EXIT_ERROR);
-  assert.equal(reconcile.mock.callCount(), 0);
-  assert.match(written[2] ?? "", /Semi-dry run: nothing was written to SAP/);
-  assert.match(written[2] ?? "", /Not written 2 days \u00B7 16 h/);
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.match(written[2] ?? "", /Semi-dry run: nothing was saved to SAP/);
+  assert.match(written[2] ?? "", /Not saved 2 days \u00B7 16 h/);
   assert.ok(log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))));
 });
 
 test("--semi-dry-run bypasses the apply prompt and writes one day", async () => {
-  const { ui, select } = fakeUi([true, true], "apply");
+  const { ui, select } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap();
 
   const code = await runImport(
@@ -609,7 +625,7 @@ test("--semi-dry-run bypasses the apply prompt and writes one day", async () => 
 });
 
 test("a day above 24 h aborts before any write", async () => {
-  const { ui, log } = fakeUi([true, true], "apply");
+  const { ui, log } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap();
   const rows: RawRow[] = [
     { issueKey: "T-1", description: "Too long", workDate: "2026-11-02", minutes: 25 * 60 },
@@ -627,12 +643,13 @@ test("a day above 24 h aborts before any write", async () => {
 });
 
 test("a rejected write reports what was created and skips reconciliation", async () => {
-  const { ui, log } = fakeUi([true, true], "apply");
+  const { ui, log } = fakeUi([true, true], "save");
   const { sap, reconcile } = fakeSap({
     apply: mock.fn(async () => ({
       created: [],
       skipped: [],
       createdHours: "0",
+      counters: {},
       error: new SapRequestError(500, "boom"),
     })),
   });
@@ -644,7 +661,7 @@ test("a rejected write reports what was created and skips reconciliation", async
   });
 
   assert.equal(code, EXIT_ERROR);
-  assert.equal(reconcile.mock.callCount(), 0);
+  assert.equal(reconcile.mock.callCount(), 1);
   assert.ok(log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))));
 });
 
@@ -690,7 +707,7 @@ test("parses import options and rejects unknown or conflicting options", () => {
 });
 
 test("uses a single task without asking and prints it", async () => {
-  const { ui, select, log } = fakeUi([true, true], "apply");
+  const { ui, select, log } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap();
 
   const code = await runImport(TODAY, ui, () => {}, {
@@ -700,7 +717,7 @@ test("uses a single task without asking and prints it", async () => {
   });
 
   assert.equal(code, EXIT_OK);
-  assert.equal(select.mock.callCount(), 1);
+  assert.equal(select.mock.callCount(), 2);
   assert.deepEqual(apply.mock.calls[0]?.arguments[1], CANDIDATE.assignment);
   assert.ok(
     log.info.mock.calls.some((call) =>
@@ -716,7 +733,7 @@ test("uses a single task without asking and prints it", async () => {
 
 test("asks for a task when several exist", async () => {
   const second = { assignment: { RPROJ: "00024223" }, label: "Second project" };
-  const { ui, select } = fakeUi([true, true], "apply", "1");
+  const { ui, select } = fakeUi([true, true], "save", "1");
   const { sap, apply } = fakeSap({ assignments: [CANDIDATE, second] });
 
   const code = await runImport(TODAY, ui, () => {}, {
@@ -726,7 +743,7 @@ test("asks for a task when several exist", async () => {
   });
 
   assert.equal(code, EXIT_OK);
-  assert.equal(select.mock.callCount(), 2);
+  assert.equal(select.mock.callCount(), 3);
   const options = select.mock.calls[1]?.arguments[0]?.options ?? [];
   assert.deepEqual(
     options.map((option) => option.label),
@@ -736,7 +753,7 @@ test("asks for a task when several exist", async () => {
 });
 
 test("cancelling the task choice writes nothing", async () => {
-  const { ui, outro } = fakeUi([true, true], "apply", Symbol("cancel"));
+  const { ui, outro } = fakeUi([true, true], "save", Symbol("cancel"));
   const { sap, apply, reconcile } = fakeSap({
     assignments: [CANDIDATE, { assignment: {}, label: "Second" }],
   });
@@ -750,11 +767,11 @@ test("cancelling the task choice writes nothing", async () => {
   assert.equal(code, EXIT_OK);
   assert.equal(apply.mock.callCount(), 0);
   assert.equal(reconcile.mock.callCount(), 0);
-  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was written to SAP."]);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was saved to SAP."]);
 });
 
 test("no task fails before writing", async () => {
-  const { ui, log } = fakeUi([true, true], "apply");
+  const { ui, log } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap({ assignments: [] });
 
   const code = await runImport(TODAY, ui, () => {}, {
@@ -773,7 +790,7 @@ test("no task fails before writing", async () => {
 });
 
 test("a missing employee fails before writing", async () => {
-  const { ui, log } = fakeUi([true, true], "apply");
+  const { ui, log } = fakeUi([true, true], "save");
   const { sap, apply } = fakeSap({ employeeId: undefined, assignments: [] });
 
   const code = await runImport(TODAY, ui, () => {}, {
@@ -806,6 +823,189 @@ test("a dry run never asks for a task", async () => {
   assert.equal(code, EXIT_OK);
   assert.equal(select.mock.callCount(), 1);
   assert.equal(apply.mock.callCount(), 0);
+});
+
+test("submits the entries saved by the run when the user chooses submit", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi([true, true], "save", "0", "saved");
+  const { sap, submit, reconcile } = fakeSap();
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(submit.mock.callCount(), 1);
+  const targets = submit.mock.calls[0]?.arguments[0] as SubmitTarget[];
+  assert.deepEqual(targets.map((target) => target.counter), ["C1", "C2"]);
+  assert.ok(written.some((text) => /Submitted 2 entries \u00B7 16 h/.test(text)));
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
+    "Saved and submitted the hours to SAP.",
+  ]);
+});
+
+test("offers the whole month when earlier entries are still saved", async () => {
+  const written: string[] = [];
+  const { ui, select, outro } = fakeUi([true, true], "save", "0", "whole");
+  const { sap, submit } = fakeSap({
+    unsubmittedBefore: [
+      {
+        counter: "C0",
+        date: "2026-11-01",
+        hours: "8",
+        minutes: 480,
+        source: "existing",
+      },
+    ],
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  const submitOptions = select.mock.calls[1]?.arguments[0]?.options ?? [];
+  assert.deepEqual(
+    submitOptions.map((option) => option.label),
+    [
+      "Submit the whole month: 3 entries \u00B7 24 h",
+      "Submit only the 2 entries saved just now \u00B7 16 h",
+      "Keep them saved",
+    ],
+  );
+  const targets = submit.mock.calls[0]?.arguments[0] as SubmitTarget[];
+  assert.deepEqual(targets.map((target) => target.counter), ["C1", "C2", "C0"]);
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
+    "Saved and submitted the hours to SAP.",
+  ]);
+});
+
+test("keeps entries saved and warns about remaining status-10 entries", async () => {
+  const written: string[] = [];
+  const { ui, outro } = fakeUi([true, true], "save", "0", "keep");
+  const { sap, submit } = fakeSap({
+    reconcile: mock.fn(async () => ({
+      ...RECONCILIATION,
+      unsubmittedEntries: 2,
+      unsubmittedHours: "16",
+    })),
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(submit.mock.callCount(), 0);
+  assert.ok(
+    written.some((text) => /Still saved, not submitted: 2 entries \u00B7 16 h/.test(text)),
+  );
+  assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Saved the hours to SAP."]);
+});
+
+test("does not ask to submit when nothing was saved and nothing is unsubmitted", async () => {
+  const { ui, select } = fakeUi([true, true], "save", "0", "saved");
+  const { sap } = fakeSap({
+    comparison: { ...COMPARISON, recordedDates: ["2026-11-02", "2026-11-03"] },
+  });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.equal(select.mock.callCount(), 1);
+});
+
+test("reports a rejected submit batch and warns about the unsent entries", async () => {
+  const written: string[] = [];
+  const { ui, log } = fakeUi([true, true], "save", "0", "saved");
+  const submitMock = mock.fn(async () => ({
+    submitted: [],
+    error: new SapRequestError(500, "boom"),
+  }));
+  const reconcileMock = mock.fn(async () => ({
+    ...RECONCILIATION,
+    unsubmittedEntries: 2,
+    unsubmittedHours: "16",
+  }));
+  const { sap } = fakeSap({ submit: submitMock, reconcile: reconcileMock });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(submitMock.mock.callCount(), 1);
+  assert.equal(reconcileMock.mock.callCount(), 1);
+  assert.ok(log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))));
+  assert.ok(
+    written.some((text) => /Still saved, not submitted: 2 entries \u00B7 16 h/.test(text)),
+  );
+});
+
+test("warns about earlier unsubmitted entries during a dry run", async () => {
+  const written: string[] = [];
+  const { ui } = fakeUi([true, true], "dry-run");
+  const { sap } = fakeSap({
+    reconcile: mock.fn(async () => ({
+      ...RECONCILIATION,
+      unsubmittedEntries: 1,
+      unsubmittedHours: "8",
+    })),
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.ok(
+    written.some((text) => /Still saved, not submitted: 1 entry \u00B7 8 h/.test(text)),
+  );
+});
+
+test("warns after a rejected save when the gateway kept entries", async () => {
+  const written: string[] = [];
+  const { ui } = fakeUi([true, true], "save");
+  const applyMock = mock.fn(async () => ({
+    created: [],
+    skipped: [],
+    createdHours: "0",
+    counters: {},
+    error: new SapRequestError(500, "boom"),
+  }));
+  const reconcileMock = mock.fn(async () => ({
+    ...RECONCILIATION,
+    unsubmittedEntries: 1,
+    unsubmittedHours: "7",
+  }));
+  const { sap } = fakeSap({ apply: applyMock, reconcile: reconcileMock });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_ERROR);
+  assert.equal(reconcileMock.mock.callCount(), 1);
+  assert.ok(
+    written.some((text) => /Still saved, not submitted: 1 entry \u00B7 7 h/.test(text)),
+  );
 });
 
 const SAP_ERRORS: Array<[Error, RegExp]> = [

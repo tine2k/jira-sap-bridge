@@ -31,13 +31,19 @@ import {
 import { openMonthSap, type AssignmentCandidate, type MonthSap } from "./sap-month.ts";
 import type { Assignment } from "../sap/entry.ts";
 import {
+  mergeTargets,
   planApply,
   renderApply,
   renderReconciliation,
+  renderSubmit,
+  renderUnsubmitted,
+  savedTargets,
   semiDryPlan,
   totalHoursOf,
+  totalTargetHours,
   type ApplyDisplay,
   type Reconciliation,
+  type SubmitTarget,
 } from "./apply.ts";
 import { renderSummary } from "./summary.ts";
 
@@ -70,7 +76,7 @@ export interface ImportOptions {
   semiDryRun?: boolean;
 }
 
-export type ImportAction = "apply" | "semi-dry-run" | "dry-run";
+export type ImportAction = "save" | "semi-dry-run" | "dry-run";
 
 /** Accepts `--dry-run` and `--semi-dry-run`; anything else is a usage error. */
 export function parseImportArgs(args: string[]): ImportOptions {
@@ -175,6 +181,101 @@ function reportJiraError(error: unknown, ui: Ui): void {
     return;
   }
   throw error;
+}
+
+interface SubmitChoice {
+  targets: SubmitTarget[];
+  choice: "saved" | "whole" | "keep";
+}
+
+/**
+ * Asks what to submit. The prompt defaults to keeping entries saved; the
+ * whole-month choice appears only when status-10 entries predate this run.
+ */
+async function chooseSubmit(
+  sap: MonthSap,
+  saved: ReadonlyArray<SubmitTarget>,
+  monthLabel: string,
+  ui: Ui,
+): Promise<SubmitChoice> {
+  const existing = sap.unsubmittedBefore ?? [];
+  if (saved.length === 0 && existing.length === 0) {
+    return { targets: [], choice: "keep" };
+  }
+
+  if (existing.length === 0) {
+    const word = saved.length === 1 ? "entry" : "entries";
+    const selected = await ui.select({
+      message: `Submit the ${saved.length} saved ${word} for approval?`,
+      options: [
+        {
+          value: "saved",
+          label: `Submit ${saved.length} ${word} · ${totalTargetHours(saved)} h`,
+        },
+        { value: "keep", label: "Keep them saved" },
+      ],
+      initialValue: "keep",
+    });
+
+    if (ui.isCancel(selected) || selected === "keep") {
+      return { targets: [], choice: "keep" };
+    }
+    return { targets: [...saved], choice: "saved" };
+  }
+
+  const whole = mergeTargets(saved, existing);
+  const options: Array<{ value: string; label: string }> = [
+    {
+      value: "whole",
+      label:
+        `Submit the whole month: ${whole.length} ${whole.length === 1 ? "entry" : "entries"}` +
+        ` · ${totalTargetHours(whole)} h`,
+    },
+  ];
+  if (saved.length > 0) {
+    options.push({
+      value: "saved",
+      label:
+        `Submit only the ${saved.length} ${saved.length === 1 ? "entry" : "entries"}` +
+        ` saved just now · ${totalTargetHours(saved)} h`,
+    });
+  }
+  options.push({ value: "keep", label: "Keep them saved" });
+
+  const selected = await ui.select({
+    message:
+      `${existing.length} ${existing.length === 1 ? "entry" : "entries"}` +
+      ` (${totalTargetHours(existing)} h) in ${monthLabel} were saved before this run` +
+      " and are not submitted.",
+    options,
+    initialValue: "keep",
+  });
+
+  if (ui.isCancel(selected) || selected === "keep") {
+    return { targets: [], choice: "keep" };
+  }
+  return selected === "whole"
+    ? { targets: whole, choice: "whole" }
+    : { targets: [...saved], choice: "saved" };
+}
+
+/** Re-reads the month after a failed batch and prints the remaining warning. */
+async function refreshUnsubmitted(
+  sap: MonthSap,
+  ui: Ui,
+  write: (text: string) => void,
+): Promise<void> {
+  try {
+    const reconciliation = await sap.reconcile();
+    const warning = renderUnsubmitted(reconciliation, {
+      color: Boolean(process.stdout.isTTY),
+    });
+    if (warning !== null) {
+      write(`${warning}\n\n`);
+    }
+  } catch (error) {
+    reportSapError(error, ui);
+  }
 }
 
 export async function runImport(
@@ -311,10 +412,10 @@ export async function runImport(
     action = "semi-dry-run";
   } else {
     const selected = await ui.select({
-      message: "Apply all hours to SAP?",
+      message: "Save all hours to SAP?",
       options: [
-        { value: "apply", label: `Apply ${preview.totalHours} h to SAP` },
-        { value: "semi-dry-run", label: "Semi-dry run (insert only the first day)" },
+        { value: "save", label: `Save ${preview.totalHours} h to SAP` },
+        { value: "semi-dry-run", label: "Semi-dry run (save only the first day)" },
         { value: "dry-run", label: "Dry run (change nothing)" },
         { value: "cancel", label: "Cancel" },
       ],
@@ -322,12 +423,12 @@ export async function runImport(
     });
 
     if (ui.isCancel(selected) || selected === "cancel") {
-      ui.outro("Nothing was written to SAP.");
+      ui.outro("Nothing was saved to SAP.");
       return EXIT_OK;
     }
     action =
-      selected === "apply"
-        ? "apply"
+      selected === "save"
+        ? "save"
         : selected === "semi-dry-run"
           ? "semi-dry-run"
           : "dry-run";
@@ -337,14 +438,17 @@ export async function runImport(
   if (plan.invalid.length > 0) {
     for (const day of plan.invalid) {
       ui.log.error(
-        `${day.date} totals ${day.hours} h, above the 24 h limit. Nothing was written to SAP.`,
+        `${day.date} totals ${day.hours} h, above the 24 h limit. Nothing was saved to SAP.`,
       );
     }
     return EXIT_ERROR;
   }
 
   let display: ApplyDisplay;
-  if (action === "apply" || action === "semi-dry-run") {
+  let saved: SubmitTarget[] = [];
+  let submitted: SubmitTarget[] = [];
+
+  if (action === "save" || action === "semi-dry-run") {
     if (sap.employeeId === undefined) {
       reportSapError(new SapEmployeeError(), ui);
       return EXIT_ERROR;
@@ -355,7 +459,7 @@ export async function runImport(
     try {
       const chosen = await chooseAssignment(sap.assignments, ui);
       if (chosen === null) {
-        ui.outro("Nothing was written to SAP.");
+        ui.outro("Nothing was saved to SAP.");
         return EXIT_OK;
       }
       assignment = chosen.assignment;
@@ -365,44 +469,45 @@ export async function runImport(
     }
 
     const writePlan = action === "semi-dry-run" ? semiDryPlan(plan).plan : plan;
-    const applySpinner = ui.spinner();
-    applySpinner.start("Writing to SAP");
-    const applyResult = await sap.apply(writePlan, assignment);
-    // Report every eligible day the write did not create. For a semi-dry run
-    // this is the rest of the month on success and the whole month when the
-    // single request fails.
-    const createdDates = new Set(applyResult.created.map((day) => day.date));
+    const saveSpinner = ui.spinner();
+    saveSpinner.start("Saving to SAP");
+    const saveResult = await sap.apply(writePlan, assignment);
+    const savedDates = new Set(saveResult.created.map((day) => day.date));
     const remaining =
       action === "semi-dry-run"
-        ? plan.writes.filter((day) => !createdDates.has(day.date))
+        ? plan.writes.filter((day) => !savedDates.has(day.date))
         : undefined;
 
-    if (applyResult.error !== undefined) {
-      applySpinner.stop("SAP write failed.");
+    if (saveResult.error !== undefined) {
+      saveSpinner.stop("SAP save failed.");
       write(
         `${renderApply(
           {
             action,
-            entries: applyResult.created,
-            skipped: applyResult.skipped,
+            entries: saveResult.created,
+            skipped: saveResult.skipped,
             remaining,
-            hours: applyResult.createdHours,
+            hours: saveResult.createdHours,
           },
           { color: Boolean(process.stdout.isTTY) },
         )}\n\n`,
       );
-      reportSapError(applyResult.error, ui);
+      reportSapError(saveResult.error, ui);
+      await refreshUnsubmitted(sap, ui, write);
       return EXIT_ERROR;
     }
 
-    applySpinner.stop(`Created ${applyResult.created.length} entries.`);
+    saveSpinner.stop(
+      `Saved ${saveResult.created.length} ${saveResult.created.length === 1 ? "entry" : "entries"}.`,
+    );
     display = {
       action,
-      entries: applyResult.created,
-      skipped: applyResult.skipped,
+      entries: saveResult.created,
+      skipped: saveResult.skipped,
       remaining,
-      hours: applyResult.createdHours,
+      hours: saveResult.createdHours,
     };
+    saved = savedTargets(saveResult.created, saveResult.counters);
   } else {
     display = {
       action,
@@ -413,6 +518,30 @@ export async function runImport(
   }
 
   write(`${renderApply(display, { color: Boolean(process.stdout.isTTY) })}\n\n`);
+
+  // Submission is offered only after a real save, never for dry or semi-dry runs.
+  if (action === "save") {
+    const choice = await chooseSubmit(sap, saved, formatMonthLabel(month), ui);
+    if (choice.targets.length > 0) {
+      const submitSpinner = ui.spinner();
+      submitSpinner.start("Submitting to SAP");
+      const submitResult = await sap.submit(choice.targets);
+      if (submitResult.error !== undefined) {
+        submitSpinner.stop("SAP submit failed.");
+        reportSapError(submitResult.error, ui);
+        await refreshUnsubmitted(sap, ui, write);
+        return EXIT_ERROR;
+      }
+      submitSpinner.stop(`Submitted ${submitResult.submitted.length} entries.`);
+      submitted = submitResult.submitted;
+      const submittedLine = renderSubmit(submitResult, {
+        color: Boolean(process.stdout.isTTY),
+      });
+      if (submittedLine !== null) {
+        write(`${submittedLine}\n\n`);
+      }
+    }
+  }
 
   const reconcileSpinner = ui.spinner();
   reconcileSpinner.start("Checking SAP totals");
@@ -427,14 +556,21 @@ export async function runImport(
   reconcileSpinner.stop("Checked SAP totals.");
   write(`${renderReconciliation(reconciliation, { color: Boolean(process.stdout.isTTY) })}\n\n`);
 
+  const warning = renderUnsubmitted(reconciliation, { color: Boolean(process.stdout.isTTY) });
+  if (warning !== null) {
+    write(`${warning}\n\n`);
+  }
+
   ui.outro(
-    action === "apply"
-      ? "Applied the hours to SAP."
+    action === "save"
+      ? submitted.length > 0
+        ? "Saved and submitted the hours to SAP."
+        : "Saved the hours to SAP."
       : action === "semi-dry-run"
         ? display.entries.length > 0
-          ? "Semi-dry run complete. Only the first day was written to SAP."
-          : "Semi-dry run complete. Nothing was written to SAP."
-        : "Dry run complete. Nothing was written to SAP.",
+          ? "Semi-dry run complete. Only the first day was saved to SAP."
+          : "Semi-dry run complete. Nothing was saved to SAP."
+        : "Dry run complete. Nothing was saved to SAP.",
   );
   return EXIT_OK;
 }

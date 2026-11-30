@@ -60,7 +60,7 @@ export class SapEmployeeError extends Error {
 
 export class SapAssignmentError extends Error {
   constructor() {
-    super("SAP returned no task assignment for this employee. Nothing was written.");
+    super("SAP returned no task assignment for this employee. Nothing was saved.");
     this.name = "SapAssignmentError";
   }
 }
@@ -68,7 +68,7 @@ export class SapAssignmentError extends Error {
 /** Months of history searched when the selected month has no SAP entry. */
 export const EMPLOYEE_LOOKBACK_MONTHS = 60;
 
-function recordedHoursOf(entry: TimeEntry): number {
+export function recordedHoursOf(entry: TimeEntry): number {
   const raw = entry.TimeEntryDataFields?.CATSHOURS;
   const value =
     typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;

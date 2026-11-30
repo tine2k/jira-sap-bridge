@@ -1,9 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SapClient, SapRequestError, SapTransportError } from "../src/sap/client.ts";
+import {
+  buildBatchBody,
+  parseBatchResponse,
+  SapBatchError,
+  SapClient,
+  SapRequestError,
+  SapTransportError,
+} from "../src/sap/client.ts";
 import { connection, fakeFetch } from "./helpers.ts";
 
 const payload = { Pernr: "4711", CATSHOURS: "7.5" };
+
+function batchResponse(
+  results: Array<{ id: number | string; status: number; body: string }>,
+  boundary = "batchresponse_1",
+  changeset = "changesetresponse_1",
+): Response {
+  const parts = results
+    .map((result) =>
+      [
+        `--${changeset}`,
+        "Content-Type: application/http",
+        "Content-Transfer-Encoding: binary",
+        `Content-ID: ${result.id}`,
+        "",
+        `HTTP/1.1 ${result.status} ${result.status < 400 ? "OK" : "Bad Request"}`,
+        "Content-Type: application/json",
+        "",
+        result.body,
+      ].join("\r\n"),
+    )
+    .join("\r\n");
+
+  const body = [
+    `--${boundary}`,
+    `Content-Type: multipart/mixed; boundary=${changeset}`,
+    "",
+    parts,
+    `--${changeset}--`,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+
+  return new Response(body, {
+    status: 202,
+    headers: { "content-type": `multipart/mixed; boundary=${boundary}` },
+  });
+}
 
 test("adds a single entry and reports the result", async () => {
   const calls: Parameters<typeof fakeFetch>[1] = [];
@@ -243,4 +287,147 @@ test("explains an unauthenticated SAML redirect", async () => {
     () => client.addEntry(payload),
     /redirected the request .*log in again/,
   );
+});
+
+test("builds one changeset part per batch payload", () => {
+  const { body, boundaries } = buildBatchBody(
+    [{ first: 1 }, { second: 2 }],
+    { batch: "batch_1", changeset: "changeset_1" },
+  );
+
+  assert.match(body, /^--batch_1\r\nContent-Type: multipart\/mixed; boundary=changeset_1/);
+  assert.equal((body.match(/Content-ID: /g) ?? []).length, 2);
+  assert.match(body, /Content-ID: 1/);
+  assert.match(body, /Content-ID: 2/);
+  assert.match(body, /POST TimeEntryCollection HTTP\/1.1/);
+  assert.match(body, /--changeset_1--/);
+  assert.match(body, /--batch_1--/);
+  assert.equal(boundaries.batch, "batch_1");
+});
+
+test("parses a multipart batch response by content id", async () => {
+  const response = batchResponse([
+    { id: 1, status: 201, body: JSON.stringify({ d: { Counter: "1" } }) },
+    { id: 2, status: 201, body: JSON.stringify({ d: { Counter: "2" } }) },
+  ]);
+  const results = parseBatchResponse(
+    await response.text(),
+    "multipart/mixed; boundary=batchresponse_1",
+  );
+
+  assert.equal(results.length, 2);
+  assert.equal(results[0]?.contentId, "1");
+  assert.equal(results[0]?.status, 201);
+  assert.deepEqual(results[0]?.data, { d: { Counter: "1" } });
+  assert.equal(results[1]?.contentId, "2");
+});
+
+test("parses a single-part batch and rejects a missing batch body", async () => {
+  const response = batchResponse([{ id: "1", status: 201, body: "{}" }]);
+  const results = parseBatchResponse(
+    await response.text(),
+    "multipart/mixed; boundary=batchresponse_1",
+  );
+
+  assert.equal(results.length, 1);
+  assert.throws(
+    () => parseBatchResponse("no parts", "multipart/mixed; boundary=missing"),
+    /without operations/,
+  );
+});
+
+test("adds every entry in one $batch request", async () => {
+  const calls: Parameters<typeof fakeFetch>[1] = [];
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        batchResponse([
+          { id: 1, status: 201, body: JSON.stringify({ d: { Counter: "1" } }) },
+          { id: 2, status: 201, body: JSON.stringify({ d: { Counter: "2" } }) },
+        ]),
+    ],
+    calls,
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  const results = await client.addEntries([{ WorkDate: "2026-11-02" }, { WorkDate: "2026-11-03" }]);
+
+  assert.equal(results.length, 2);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]?.url ?? "", /\$batch$/);
+  assert.match(calls[0]?.headers["content-type"] ?? "", /^multipart\/mixed; boundary=/);
+  assert.match(calls[0]?.body ?? "", /Content-ID: 2/);
+});
+
+test("throws when one batch operation is rejected", async () => {
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        batchResponse([
+          { id: 1, status: 201, body: "{}" },
+          { id: 2, status: 400, body: '{"error":"bad"}' },
+        ]),
+    ],
+    [],
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  await assert.rejects(
+    () => client.submitEntries([{}, {}]),
+    (error: unknown) => {
+      assert.ok(error instanceof SapBatchError);
+      assert.equal(error.status, 400);
+      assert.equal(error.body, '{"error":"bad"}');
+      return true;
+    },
+  );
+});
+
+test("reports an unparseable batch response", async () => {
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        new Response("<html>proxy</html>", {
+          status: 202,
+          headers: { "content-type": "text/html" },
+        }),
+    ],
+    [],
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  await assert.rejects(() => client.submitEntries([{}]), /not multipart/);
+});
+
+test("fetches a CSRF token and retries the batch once", async () => {
+  const calls: Parameters<typeof fakeFetch>[1] = [];
+  const fetchImpl = fakeFetch(
+    [
+      () =>
+        new Response("CSRF token required", {
+          status: 403,
+          headers: { "x-csrf-token": "Required" },
+        }),
+      () =>
+        new Response("", {
+          status: 200,
+          headers: {
+            "x-csrf-token": "fetched-token",
+            "set-cookie": "SAP_SESSIONID=abc; Path=/; HttpOnly",
+          },
+        }),
+      () =>
+        batchResponse([{ id: 1, status: 201, body: JSON.stringify({ d: { Counter: "1" } }) }]),
+    ],
+    calls,
+  );
+
+  const client = new SapClient(connection(), fetchImpl);
+  const results = await client.submitEntries([{}]);
+
+  assert.equal(results.length, 1);
+  assert.deepEqual(calls.map((call) => call.method), ["POST", "GET", "POST"]);
+  assert.equal(calls[1]?.headers["x-csrf-token"], "Fetch");
+  assert.equal(calls[2]?.headers["x-csrf-token"], "fetched-token");
+  assert.match(calls[2]?.headers.cookie ?? "", /SAP_SESSIONID=abc/);
 });

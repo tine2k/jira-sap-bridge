@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   assignmentOf,
   buildEntryPayload,
+  buildSubmitPayload,
   DATA_FIELD_PROPERTIES,
   ENTRY_PROPERTIES,
 } from "../src/sap/entry.ts";
@@ -93,4 +94,24 @@ test("keeps only the non-empty assignment fields", () => {
   );
   assert.deepEqual(assignmentOf({}), {});
   assert.deepEqual(assignmentOf(undefined), {});
+});
+
+test("builds a minimal submit payload for an existing entry", () => {
+  const payload = buildSubmitPayload({
+    counter: "000000924130",
+    employeeId: "4711",
+    entryDate: "2026-11-24",
+    profile: "S4H_EXT",
+  });
+
+  assert.deepEqual(payload, {
+    TimeEntryOperation: "U",
+    DataEntryProfile: "S4H_EXT",
+    Pernr: "4711",
+    WorkDate: "2026-11-24T00:00:00",
+    Counter: "000000924130",
+    ReleaseTimeEntry: "X",
+  });
+  assert.equal("TimeEntryDataFields" in payload, false);
+  assert.equal("Status" in payload, false);
 });

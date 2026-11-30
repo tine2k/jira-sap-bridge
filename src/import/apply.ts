@@ -2,11 +2,13 @@ import pc from "picocolors";
 import type { DayEntry } from "../jira/aggregate.ts";
 import { formatHours } from "../jira/aggregate.ts";
 import { formatDayLabel } from "../jira/preview.ts";
-import { buildEntryPayload, type Assignment } from "../sap/entry.ts";
+import { buildEntryPayload, buildSubmitPayload, type Assignment } from "../sap/entry.ts";
+import type { BatchOperationResult, TimeEntry } from "../sap/client.ts";
 import type { MonthRange } from "./month.ts";
 import {
   comparisonFromEntries,
   readMonthEntries,
+  recordedHoursOf,
   type PlannedTotals,
   type SapCompareDependencies,
   type SapMonthSession,
@@ -44,7 +46,27 @@ export interface ApplyResult {
   created: DayEntry[];
   skipped: DayEntry[];
   createdHours: string;
-  /** Set when a create request failed; later entries were not attempted. */
+  /** Saved entry date -> SAP Counter, for the submit step. */
+  counters: Record<string, string>;
+  /** Set when the save batch was rejected; no day was saved. */
+  error?: unknown;
+}
+
+/** One entry the submit step can release. */
+export interface SubmitTarget {
+  counter: string;
+  date: string;
+  hours: string;
+  minutes: number;
+  source: "saved" | "existing";
+  /** Present for pre-existing entries read from SAP. */
+  profile?: string;
+  employeeId?: string;
+}
+
+export interface SubmitResult {
+  submitted: SubmitTarget[];
+  /** Set when the submit batch was rejected; none was submitted. */
   error?: unknown;
 }
 
@@ -54,16 +76,112 @@ export interface Reconciliation {
   /** SAP total minus the preview total, rounded to two decimals. */
   difference: string;
   matches: boolean;
+  /** Status-10 entries still in the selected month. */
+  unsubmittedEntries: number;
+  unsubmittedHours: string;
 }
 
 export interface ApplyDisplay {
-  action: "apply" | "semi-dry-run" | "dry-run";
+  action: "save" | "semi-dry-run" | "dry-run";
   entries: DayEntry[];
   skipped: DayEntry[];
   /** Eligible days a semi-dry run left unwritten. */
   remaining?: DayEntry[];
   hours: string;
 }
+
+export function statusOf(entry: TimeEntry): string {
+  return entry.Status === null || entry.Status === undefined ? "" : String(entry.Status).trim();
+}
+
+function counterOf(entry: TimeEntry): string | undefined {
+  const raw = entry.Counter;
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
+}
+
+function counterOfResult(result: BatchOperationResult | undefined): string | undefined {
+  const data = result?.data as { d?: { Counter?: unknown } } | undefined;
+  const raw = data?.d?.Counter;
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
+}
+
+/** Turns the initial month read into submit targets for status-10 entries. */
+export function unsubmittedTargets(
+  byDate: ReadonlyMap<string, ReadonlyArray<TimeEntry>>,
+): SubmitTarget[] {
+  const targets: SubmitTarget[] = [];
+  for (const [date, entries] of byDate) {
+    for (const entry of entries) {
+      if (statusOf(entry) !== "10") {
+        continue;
+      }
+      const counter = counterOf(entry);
+      if (counter === undefined) {
+        continue;
+      }
+      const minutes = Math.round(recordedHoursOf(entry) * 60);
+      const profile = typeof entry.DataEntryProfile === "string" && entry.DataEntryProfile.trim() !== ""
+        ? entry.DataEntryProfile.trim()
+        : undefined;
+      const employeeId = typeof entry.Pernr === "string" && entry.Pernr.trim() !== ""
+        ? entry.Pernr.trim()
+        : undefined;
+      targets.push({
+        counter,
+        date,
+        hours: formatHours(minutes),
+        minutes,
+        source: "existing",
+        ...(profile !== undefined ? { profile } : {}),
+        ...(employeeId !== undefined ? { employeeId } : {}),
+      });
+    }
+  }
+  return targets;
+}
+
+/** Turns the entries saved by this run into submit targets. */
+export function savedTargets(
+  created: ReadonlyArray<DayEntry>,
+  counters: Readonly<Record<string, string>>,
+): SubmitTarget[] {
+  const targets: SubmitTarget[] = [];
+  for (const day of created) {
+    const counter = counters[day.date];
+    if (counter !== undefined) {
+      targets.push({
+        counter,
+        date: day.date,
+        hours: day.hours,
+        minutes: day.minutes,
+        source: "saved",
+      });
+    }
+  }
+  return targets;
+}
+
+/** Merges target lists in order, keeping the first entry per SAP Counter. */
+export function mergeTargets(
+  first: ReadonlyArray<SubmitTarget>,
+  second: ReadonlyArray<SubmitTarget>,
+): SubmitTarget[] {
+  const seen = new Set<string>();
+  const merged: SubmitTarget[] = [];
+  for (const target of [...first, ...second]) {
+    if (seen.has(target.counter)) {
+      continue;
+    }
+    seen.add(target.counter);
+    merged.push(target);
+  }
+  return merged;
+}
+
+export function totalTargetHours(targets: ReadonlyArray<SubmitTarget>): string {
+  return formatHours(targets.reduce((sum, target) => sum + target.minutes, 0));
+}
+
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -123,35 +241,100 @@ export async function applyPlan(
     throw new InvalidDayError(plan.invalid);
   }
 
-  const created: DayEntry[] = [];
-  let minutes = 0;
+  if (plan.writes.length === 0) {
+    return { created: [], skipped: plan.skipped, createdHours: "0", counters: {} };
+  }
 
-  for (const day of plan.writes) {
-    const payload = buildEntryPayload({
+  const payloads = plan.writes.map((day) =>
+    buildEntryPayload({
       employeeId: session.employeeId,
       entryDate: day.date,
       entryHours: day.hours,
       profile: session.profile,
       note: day.sapNote,
       assignment,
-    });
+    }),
+  );
 
-    try {
-      await session.client.addEntry(payload);
-    } catch (error) {
-      return {
-        created,
-        skipped: plan.skipped,
-        createdHours: formatHours(minutes),
-        error,
-      };
-    }
-
-    created.push(day);
-    minutes += day.minutes;
+  let results: BatchOperationResult[];
+  try {
+    results = await session.client.addEntries(payloads);
+  } catch (error) {
+    return {
+      created: [],
+      skipped: plan.skipped,
+      createdHours: "0",
+      counters: {},
+      error,
+    };
   }
 
-  return { created, skipped: plan.skipped, createdHours: formatHours(minutes) };
+  const counters: Record<string, string> = {};
+  const byContentId = new Map(
+    results.flatMap((result) =>
+      result.contentId === undefined ? [] : [[result.contentId, result] as const],
+    ),
+  );
+  plan.writes.forEach((day, index) => {
+    const result = byContentId.get(String(index + 1)) ?? results[index];
+    const counter = counterOfResult(result);
+    if (counter !== undefined) {
+      counters[day.date] = counter;
+    }
+  });
+
+  // A successful changeset normally returns every key. Re-read only the days
+  // whose key is missing, so those days can still be submitted later.
+  for (const day of plan.writes) {
+    if (counters[day.date] !== undefined) {
+      continue;
+    }
+    try {
+      const entries = await session.client.readEntries(day.date);
+      const match = entries.find(
+        (entry) => statusOf(entry) === "10" && counterOf(entry) !== undefined,
+      );
+      const counter = match === undefined ? undefined : counterOf(match);
+      if (counter !== undefined) {
+        counters[day.date] = counter;
+      }
+    } catch {
+      // The day stays saved; without a counter it cannot be submitted.
+    }
+  }
+
+  return {
+    created: [...plan.writes],
+    skipped: plan.skipped,
+    createdHours: totalHoursOf(plan.writes),
+    counters,
+  };
+}
+
+/** Releases the selected entries in one atomic batch. */
+export async function submitTargets(
+  session: SapMonthSession,
+  targets: ReadonlyArray<SubmitTarget>,
+): Promise<SubmitResult> {
+  if (targets.length === 0) {
+    return { submitted: [] };
+  }
+
+  const payloads = targets.map((target) =>
+    buildSubmitPayload({
+      counter: target.counter,
+      employeeId: target.employeeId ?? session.employeeId,
+      entryDate: target.date,
+      profile: target.profile ?? session.profile,
+    }),
+  );
+
+  try {
+    await session.client.submitEntries(payloads);
+    return { submitted: [...targets] };
+  } catch (error) {
+    return { submitted: [], error };
+  }
 }
 
 /** Re-reads the month and compares the recorded total with the preview total. */
@@ -164,16 +347,23 @@ export async function reconcileMonth(
   const { byDate } = await readMonthEntries(session, range, deps);
   const comparison = comparisonFromEntries(byDate, planned);
   const difference = round2(Number(comparison.recordedHours) - Number(planned.hours));
+  const unsubmitted = [...byDate.values()].flat().filter((entry) => statusOf(entry) === "10");
+  const unsubmittedMinutes = unsubmitted.reduce(
+    (sum, entry) => sum + Math.round(recordedHoursOf(entry) * 60),
+    0,
+  );
 
   return {
     sapHours: comparison.recordedHours,
     previewHours: planned.hours,
     difference: String(difference),
     matches: difference === 0,
+    unsubmittedEntries: unsubmitted.length,
+    unsubmittedHours: formatHours(unsubmittedMinutes),
   };
 }
 
-/** Compact apply/dry-run block with the written or planned days. */
+/** Compact save/dry-run block with the saved or planned days. */
 export function renderApply(
   display: ApplyDisplay,
   options: { color?: boolean } = {},
@@ -183,21 +373,21 @@ export function renderApply(
   const entryWord = display.entries.length === 1 ? "entry" : "entries";
 
   if (display.action === "dry-run") {
-    lines.push(colors.yellow("Dry run: nothing was written to SAP."));
+    lines.push(colors.yellow("Dry run: nothing was saved to SAP."));
   } else if (display.action === "semi-dry-run") {
     lines.push(
       colors.yellow(
         display.entries.length > 0
-          ? "Semi-dry run: only the first day was written."
-          : "Semi-dry run: nothing was written to SAP.",
+          ? "Semi-dry run: only the first day was saved."
+          : "Semi-dry run: nothing was saved to SAP.",
       ),
     );
   }
 
   if (display.entries.length === 0) {
-    lines.push(colors.dim("No entries to create."));
+    lines.push(colors.dim("No entries to save."));
   } else {
-    const heading = display.action === "dry-run" ? "Would create" : "Created";
+    const heading = display.action === "dry-run" ? "Would save" : "Saved";
     lines.push(
       `${colors.bold(`${heading} ${display.entries.length} ${entryWord}`)} \u00B7 ` +
         `${colors.bold(`${display.hours} h`)}`,
@@ -221,7 +411,7 @@ export function renderApply(
   if (display.remaining !== undefined && display.remaining.length > 0) {
     const dayWord = display.remaining.length === 1 ? "day" : "days";
     lines.push(
-      `${colors.bold(`Not written ${display.remaining.length} ${dayWord}`)} \u00B7 ` +
+      `${colors.bold(`Not saved ${display.remaining.length} ${dayWord}`)} \u00B7 ` +
         `${colors.bold(`${totalHoursOf(display.remaining)} h`)}`,
     );
     for (const day of display.remaining) {
@@ -230,6 +420,36 @@ export function renderApply(
   }
 
   return lines.join("\n");
+}
+
+/** One line for a completed submit batch. */
+export function renderSubmit(
+  result: SubmitResult,
+  options: { color?: boolean } = {},
+): string | null {
+  if (result.submitted.length === 0) {
+    return null;
+  }
+
+  const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
+  const entryWord = result.submitted.length === 1 ? "entry" : "entries";
+  return `${colors.green("Submitted")} ${colors.bold(`${result.submitted.length} ${entryWord}`)} \u00B7 ` +
+    `${colors.bold(`${totalTargetHours(result.submitted)} h`)}`;
+}
+
+/** Warning shown when status-10 entries remain in the selected month. */
+export function renderUnsubmitted(
+  reconciliation: Pick<Reconciliation, "unsubmittedEntries" | "unsubmittedHours">,
+  options: { color?: boolean } = {},
+): string | null {
+  if (reconciliation.unsubmittedEntries === 0) {
+    return null;
+  }
+
+  const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
+  const entryWord = reconciliation.unsubmittedEntries === 1 ? "entry" : "entries";
+  return `${colors.yellow("Still saved, not submitted:")} ` +
+    `${colors.bold(`${reconciliation.unsubmittedEntries} ${entryWord} · ${reconciliation.unsubmittedHours} h`)}`;
 }
 
 /** SAP total versus preview total, with the match state. */

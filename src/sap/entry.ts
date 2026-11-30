@@ -63,3 +63,27 @@ export function buildEntryPayload(config: EntryInput): Record<string, unknown> {
     [ENTRY_PROPERTIES.release]: " ",
   };
 }
+
+export const ENTRY_COUNTER = "Counter";
+
+export interface SubmitInput {
+  counter: string;
+  employeeId: string;
+  entryDate: string;
+  profile: string;
+}
+
+/**
+ * Minimal update that releases an existing entry for approval. The record is
+ * identified by its counter; the hours and accounting fields stay as stored.
+ */
+export function buildSubmitPayload(config: SubmitInput): Record<string, unknown> {
+  return {
+    [ENTRY_PROPERTIES.operation]: "U",
+    [ENTRY_PROPERTIES.profile]: config.profile,
+    [ENTRY_PROPERTIES.employeeId]: config.employeeId,
+    [ENTRY_PROPERTIES.entryDate]: formatEntryDate(config.entryDate),
+    [ENTRY_COUNTER]: config.counter,
+    [ENTRY_PROPERTIES.release]: "X",
+  };
+}

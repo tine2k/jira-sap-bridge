@@ -52,10 +52,14 @@ test("reuses one session for the month read, the work list, and the apply", asyn
     async readWorkList(_employeeId: string) {
       return WORK_LIST;
     },
-    async addEntry(payload: Record<string, unknown>) {
+    async addEntries(batch: Record<string, unknown>[]) {
       writes += 1;
-      payloads.push(payload);
-      return { status: 201, data: {} };
+      payloads.push(...batch);
+      return batch.map((_, index) => ({
+        status: 201,
+        body: "",
+        data: { d: { Counter: `C${index + 1}` } },
+      }));
     },
   };
 
@@ -92,6 +96,8 @@ test("reuses one session for the month read, the work list, and the apply", asyn
   assert.equal(fields.RPROJ, "00026297");
   assert.equal(fields.POSID, "AT0110012000001.1.10");
   assert.deepEqual(result.created.map((entry) => entry.date), ["2026-11-02"]);
+  assert.deepEqual(result.counters, { "2026-11-02": "C1" });
+  assert.deepEqual(sap.unsubmittedBefore, []);
 });
 
 test("exposes one candidate per work-list task", async () => {

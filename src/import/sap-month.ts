@@ -10,9 +10,13 @@ import {
 import {
   applyPlan,
   reconcileMonth,
+  submitTargets,
+  unsubmittedTargets,
   type ApplyPlan,
   type ApplyResult,
   type Reconciliation,
+  type SubmitResult,
+  type SubmitTarget,
 } from "./apply.ts";
 import { assignmentOf, type Assignment } from "../sap/entry.ts";
 import type { WorkListItem } from "../sap/client.ts";
@@ -31,7 +35,10 @@ export interface MonthSap {
   /** Missing when the month and the lookback hold no entry. */
   employeeId?: string;
   assignments: AssignmentCandidate[];
+  /** Status-10 entries read before this run. */
+  unsubmittedBefore: SubmitTarget[];
   apply(plan: ApplyPlan, assignment: Assignment): Promise<ApplyResult>;
+  submit(targets: ReadonlyArray<SubmitTarget>): Promise<SubmitResult>;
   reconcile(): Promise<Reconciliation>;
 }
 
@@ -78,7 +85,9 @@ export async function openMonthSap(
     comparison: comparisonFromEntries(byDate, planned),
     employeeId: employeeId === "" ? undefined : employeeId,
     assignments: items.map(toAssignmentCandidate),
+    unsubmittedBefore: unsubmittedTargets(byDate),
     apply: (plan, assignment) => applyPlan(session, plan, assignment),
+    submit: (targets) => submitTargets(session, targets),
     reconcile: () => reconcileMonth(session, range, planned, deps),
   };
 }
