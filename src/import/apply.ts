@@ -46,6 +46,8 @@ export interface ApplyResult {
   created: DayEntry[];
   skipped: DayEntry[];
   createdHours: string;
+  /** Saved days that SAP did not return a counter for; they cannot be submitted. */
+  withoutCounter: DayEntry[];
   /** Saved entry date -> SAP Counter, for the submit step. */
   counters: Record<string, string>;
   /** Set when the save batch was rejected; no day was saved. */
@@ -87,6 +89,8 @@ export interface ApplyDisplay {
   skipped: DayEntry[];
   /** Eligible days a semi-dry run left unwritten. */
   remaining?: DayEntry[];
+  /** Saved days without a counter, which cannot be submitted. */
+  withoutCounter?: DayEntry[];
   hours: string;
 }
 
@@ -100,8 +104,10 @@ function counterOf(entry: TimeEntry): string | undefined {
 }
 
 function counterOfResult(result: BatchOperationResult | undefined): string | undefined {
-  const data = result?.data as { d?: { Counter?: unknown } } | undefined;
-  const raw = data?.d?.Counter;
+  const data = result?.data as
+    | { d?: { Counter?: unknown; results?: Array<{ Counter?: unknown }> } }
+    | undefined;
+  const raw = data?.d?.Counter ?? data?.d?.results?.[0]?.Counter;
   return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
 }
 
@@ -242,7 +248,7 @@ export async function applyPlan(
   }
 
   if (plan.writes.length === 0) {
-    return { created: [], skipped: plan.skipped, createdHours: "0", counters: {} };
+    return { created: [], skipped: plan.skipped, createdHours: "0", withoutCounter: [], counters: {} };
   }
 
   const payloads = plan.writes.map((day) =>
@@ -264,6 +270,7 @@ export async function applyPlan(
       created: [],
       skipped: plan.skipped,
       createdHours: "0",
+      withoutCounter: [],
       counters: {},
       error,
     };
@@ -307,6 +314,7 @@ export async function applyPlan(
     created: [...plan.writes],
     skipped: plan.skipped,
     createdHours: totalHoursOf(plan.writes),
+    withoutCounter: plan.writes.filter((day) => counters[day.date] === undefined),
     counters,
   };
 }
@@ -345,7 +353,7 @@ export async function reconcileMonth(
   deps: SapCompareDependencies = {},
 ): Promise<Reconciliation> {
   const { byDate } = await readMonthEntries(session, range, deps);
-  const comparison = comparisonFromEntries(byDate, planned);
+  const comparison = comparisonFromEntries(byDate);
   const difference = round2(Number(comparison.recordedHours) - Number(planned.hours));
   const unsubmitted = [...byDate.values()].flat().filter((entry) => statusOf(entry) === "10");
   const unsubmittedMinutes = unsubmitted.reduce(
@@ -370,7 +378,7 @@ export function renderApply(
 ): string {
   const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
   const lines: string[] = [];
-  const entryWord = display.entries.length === 1 ? "entry" : "entries";
+  const dayWord = display.entries.length === 1 ? "day" : "days";
 
   if (display.action === "dry-run") {
     lines.push(colors.yellow("Dry run: nothing was saved to SAP."));
@@ -385,14 +393,27 @@ export function renderApply(
   }
 
   if (display.entries.length === 0) {
-    lines.push(colors.dim("No entries to save."));
+    lines.push(colors.dim("No days to save."));
   } else {
     const heading = display.action === "dry-run" ? "Would save" : "Saved";
     lines.push(
-      `${colors.bold(`${heading} ${display.entries.length} ${entryWord}`)} \u00B7 ` +
+      `${colors.bold(`${heading} ${display.entries.length} ${dayWord}`)} \u00B7 ` +
         `${colors.bold(`${display.hours} h`)}`,
     );
     for (const day of display.entries) {
+      lines.push(`  ${formatDayLabel(day.date)} \u00B7 ${day.hours} h`);
+    }
+  }
+
+  if (display.withoutCounter !== undefined && display.withoutCounter.length > 0) {
+    const missingWord = display.withoutCounter.length === 1 ? "day" : "days";
+    lines.push(
+      `${colors.yellow(
+        `Cannot submit ${display.withoutCounter.length} ${missingWord} without an SAP counter`,
+      )} \u00B7 ` +
+        `${colors.bold(`${totalHoursOf(display.withoutCounter)} h`)}`,
+    );
+    for (const day of display.withoutCounter) {
       lines.push(`  ${formatDayLabel(day.date)} \u00B7 ${day.hours} h`);
     }
   }
@@ -432,8 +453,8 @@ export function renderSubmit(
   }
 
   const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
-  const entryWord = result.submitted.length === 1 ? "entry" : "entries";
-  return `${colors.green("Submitted")} ${colors.bold(`${result.submitted.length} ${entryWord}`)} \u00B7 ` +
+  const dayWord = result.submitted.length === 1 ? "day" : "days";
+  return `${colors.green("Submitted")} ${colors.bold(`${result.submitted.length} ${dayWord}`)} \u00B7 ` +
     `${colors.bold(`${totalTargetHours(result.submitted)} h`)}`;
 }
 
@@ -447,9 +468,9 @@ export function renderUnsubmitted(
   }
 
   const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
-  const entryWord = reconciliation.unsubmittedEntries === 1 ? "entry" : "entries";
+  const dayWord = reconciliation.unsubmittedEntries === 1 ? "day" : "days";
   return `${colors.yellow("Still saved, not submitted:")} ` +
-    `${colors.bold(`${reconciliation.unsubmittedEntries} ${entryWord} · ${reconciliation.unsubmittedHours} h`)}`;
+    `${colors.bold(`${reconciliation.unsubmittedEntries} ${dayWord} · ${reconciliation.unsubmittedHours} h`)}`;
 }
 
 /** SAP total versus preview total, with the match state. */

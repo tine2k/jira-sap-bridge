@@ -11,22 +11,26 @@ import { SapClient, SapRequestError, type TimeEntry, type WorkListItem } from ".
 import type { MonthRange } from "./month.ts";
 
 export interface PlannedTotals {
-  /** Hours the import would insert, as shown by the preview. */
+  /** Hours the full preview totals; the reconciliation target. */
   hours: string;
-  entries: number;
+}
+
+/** The writable part of the preview after recorded days are skipped. */
+export interface InsertTotals {
+  /** Hours the import would insert. */
+  hours: string;
+  /** Preview days the import would insert. */
+  days: number;
 }
 
 export interface ComparisonTotals {
   recordedHours: string;
-  recordedEntries: number;
-  plannedHours: string;
-  plannedEntries: number;
-}
-
-export interface SapComparison extends ComparisonTotals {
+  recordedDays: number;
   /** Sorted calendar days, YYYY-MM-DD, that hold at least one SAP entry. */
   recordedDates: string[];
 }
+
+export type SapComparison = ComparisonTotals;
 
 /** One authenticated SAP session before the employee is known. */
 export interface SapSession {
@@ -79,32 +83,29 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Pairs SAP's recorded month with the hours the preview would insert. */
+/** Pairs SAP's recorded month with the distinct days that hold entries. */
 export function compareTotals(
-  entries: ReadonlyArray<TimeEntry>,
-  planned: PlannedTotals,
-): ComparisonTotals {
-  const recorded = entries.reduce((sum, entry) => sum + recordedHoursOf(entry), 0);
-  return {
-    recordedHours: String(round2(recorded)),
-    recordedEntries: entries.length,
-    plannedHours: planned.hours,
-    plannedEntries: planned.entries,
-  };
-}
-
-/** Adds the days that hold entries to the pure totals. */
-export function comparisonFromEntries(
-  byDate: ReadonlyMap<string, TimeEntry[]>,
-  planned: PlannedTotals,
+  byDate: ReadonlyMap<string, ReadonlyArray<TimeEntry>>,
 ): SapComparison {
   const entries = [...byDate.values()].flat();
+  const recorded = entries.reduce((sum, entry) => sum + recordedHoursOf(entry), 0);
   const recordedDates = [...byDate.entries()]
     .filter(([, dayEntries]) => dayEntries.length > 0)
     .map(([date]) => date)
     .sort();
 
-  return { ...compareTotals(entries, planned), recordedDates };
+  return {
+    recordedHours: String(round2(recorded)),
+    recordedDays: recordedDates.length,
+    recordedDates,
+  };
+}
+
+/** Adds the days that hold entries to the recorded totals. */
+export function comparisonFromEntries(
+  byDate: ReadonlyMap<string, TimeEntry[]>,
+): SapComparison {
+  return compareTotals(byDate);
 }
 
 function pernrFrom(entries: ReadonlyArray<TimeEntry>): string | undefined {
@@ -225,28 +226,28 @@ export async function readMonthEntries(
 /** Authenticates once, then reads every day of the selected month. Read-only. */
 export async function compareMonth(
   range: MonthRange,
-  planned: PlannedTotals,
   env: Env = process.env,
   deps: SapCompareDependencies = {},
 ): Promise<SapComparison> {
   const session = await openMonthSession(env, deps);
   const { byDate } = await readMonthEntries(session, range, deps);
-  return comparisonFromEntries(byDate, planned);
+  return comparisonFromEntries(byDate);
 }
 
 /** Two plain lines; colors follow the same switch as the summary. */
 export function renderComparison(
   comparison: SapComparison,
+  insert: InsertTotals,
   options: { color?: boolean } = {},
 ): string {
   const colors = pc.createColors(options.color ?? Boolean(process.stdout.isTTY));
-  const recordedWord = comparison.recordedEntries === 1 ? "entry" : "entries";
-  const plannedWord = comparison.plannedEntries === 1 ? "entry" : "entries";
+  const recordedWord = comparison.recordedDays === 1 ? "day" : "days";
+  const insertWord = insert.days === 1 ? "day" : "days";
 
   return [
     `${colors.cyan("SAP recorded:")} ${colors.bold(`${comparison.recordedHours} h`)} across ` +
-      `${comparison.recordedEntries} ${recordedWord}`,
-    `${colors.bold("Import would insert:")} ${colors.bold(`${comparison.plannedHours} h`)} across ` +
-      `${comparison.plannedEntries} ${plannedWord}`,
+      `${comparison.recordedDays} ${recordedWord}`,
+    `${colors.bold("Import would insert:")} ${colors.bold(`${insert.hours} h`)} across ` +
+      `${insert.days} ${insertWord}`,
   ].join("\n");
 }

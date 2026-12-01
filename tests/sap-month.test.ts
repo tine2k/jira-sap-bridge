@@ -63,7 +63,7 @@ test("reuses one session for the month read, the work list, and the apply", asyn
     },
   };
 
-  const sap = await openMonthSap(RANGE, { hours: "8", entries: 1 }, ENV, {
+  const sap = await openMonthSap(RANGE, { hours: "8" }, ENV, {
     obtainSessionCookie: async () => {
       sessions += 1;
       return "COOKIE";
@@ -112,7 +112,7 @@ test("exposes one candidate per work-list task", async () => {
     },
   ];
 
-  const sap = await openMonthSap(RANGE, { hours: "0", entries: 0 }, ENV, {
+  const sap = await openMonthSap(RANGE, { hours: "0" }, ENV, {
     obtainSessionCookie: async () => "COOKIE",
     createClient: () =>
       ({
@@ -132,7 +132,7 @@ test("exposes one candidate per work-list task", async () => {
 
 test("skips the work list when no employee is found", async () => {
   let workListReads = 0;
-  const sap = await openMonthSap(RANGE, { hours: "0", entries: 0 }, ENV, {
+  const sap = await openMonthSap(RANGE, { hours: "0" }, ENV, {
     obtainSessionCookie: async () => "COOKIE",
     createClient: () =>
       ({
@@ -153,7 +153,7 @@ test("skips the work list when no employee is found", async () => {
 });
 
 test("exposes no candidates when the work list is empty", async () => {
-  const sap = await openMonthSap(RANGE, { hours: "0", entries: 0 }, ENV, {
+  const sap = await openMonthSap(RANGE, { hours: "0" }, ENV, {
     obtainSessionCookie: async () => "COOKIE",
     createClient: () =>
       ({

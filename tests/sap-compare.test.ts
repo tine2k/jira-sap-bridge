@@ -8,58 +8,76 @@ import {
   readMonthEntries,
   renderComparison,
 } from "../src/import/sap-compare.ts";
-import { SapClient, SapRequestError } from "../src/sap/client.ts";
+import { SapClient, SapRequestError, type TimeEntry } from "../src/sap/client.ts";
 import { fakeFetch } from "./helpers.ts";
 
-const PLANNED = { hours: "16", entries: 8 };
 const ENV = { S4_HOST: "https://tenant.example" };
+
+function byDate(days: Record<string, TimeEntry[]>): Map<string, TimeEntry[]> {
+  return new Map(Object.entries(days));
+}
 
 test("sums CATSHOURS across strings and numbers", () => {
   const comparison = compareTotals(
-    [
-      { TimeEntryDataFields: { CATSHOURS: "7.5" } },
-      { TimeEntryDataFields: { CATSHOURS: "0.5" } },
-      { TimeEntryDataFields: { CATSHOURS: 1.25 } },
-      { TimeEntryDataFields: {} },
-      { TimeEntryDataFields: { CATSHOURS: "not a number" } },
-    ],
-    PLANNED,
+    byDate({
+      "2026-11-02": [
+        { TimeEntryDataFields: { CATSHOURS: "7.5" } },
+        { TimeEntryDataFields: { CATSHOURS: "0.5" } },
+      ],
+      "2026-11-03": [
+        { TimeEntryDataFields: { CATSHOURS: 1.25 } },
+        { TimeEntryDataFields: {} },
+        { TimeEntryDataFields: { CATSHOURS: "not a number" } },
+      ],
+    }),
   );
 
   assert.deepEqual(comparison, {
     recordedHours: "9.25",
-    recordedEntries: 5,
-    plannedHours: "16",
-    plannedEntries: 8,
+    recordedDays: 2,
+    recordedDates: ["2026-11-02", "2026-11-03"],
   });
 });
 
 test("an empty month records zero hours", () => {
-  assert.deepEqual(compareTotals([], PLANNED), {
+  assert.deepEqual(compareTotals(new Map()), {
     recordedHours: "0",
-    recordedEntries: 0,
-    plannedHours: "16",
-    plannedEntries: 8,
+    recordedDays: 0,
+    recordedDates: [],
   });
 });
 
 test("rounds floating-point sums to two decimals", () => {
   const comparison = compareTotals(
-    [
-      { TimeEntryDataFields: { CATSHOURS: "1.1" } },
-      { TimeEntryDataFields: { CATSHOURS: "2.2" } },
-    ],
-    PLANNED,
+    byDate({
+      "2026-11-02": [
+        { TimeEntryDataFields: { CATSHOURS: "1.1" } },
+        { TimeEntryDataFields: { CATSHOURS: "2.2" } },
+      ],
+    }),
   );
 
   assert.equal(comparison.recordedHours, "3.3");
+});
+
+test("counts one day for several entries on the same day", () => {
+  const comparison = compareTotals(
+    byDate({
+      "2026-11-02": [
+        { TimeEntryDataFields: { CATSHOURS: "4" } },
+        { TimeEntryDataFields: { CATSHOURS: "4" } },
+      ],
+    }),
+  );
+
+  assert.equal(comparison.recordedDays, 1);
+  assert.equal(comparison.recordedHours, "8");
 });
 
 test("reads every day of the month for the configured employee", async () => {
   const seen: string[] = [];
   const comparison = await compareMonth(
     { year: 2026, month: 11, from: "2026-11-01", to: "2026-11-30" },
-    PLANNED,
     ENV,
     {
       obtainSessionCookie: async () => "COOKIE",
@@ -77,9 +95,7 @@ test("reads every day of the month for the configured employee", async () => {
   assert.equal(seen.at(-1), "2026-11-30");
   assert.deepEqual(comparison, {
     recordedHours: "0",
-    recordedEntries: 0,
-    plannedHours: "16",
-    plannedEntries: 8,
+    recordedDays: 0,
     recordedDates: [],
   });
 });
@@ -87,7 +103,6 @@ test("reads every day of the month for the configured employee", async () => {
 test("lists the days that hold SAP entries", async () => {
   const comparison = await compareMonth(
     { year: 2026, month: 11, from: "2026-11-01", to: "2026-11-30" },
-    PLANNED,
     ENV,
     {
       obtainSessionCookie: async () => "COOKIE",
@@ -101,12 +116,12 @@ test("lists the days that hold SAP entries", async () => {
 
   assert.deepEqual(comparison.recordedDates, ["2026-11-02", "2026-11-03"]);
   assert.equal(comparison.recordedHours, "2");
-  assert.equal(comparison.recordedEntries, 2);
+  assert.equal(comparison.recordedDays, 2);
 });
 
 test("passes the session cookie to the client", async () => {
   let created: ConnectionConfig | undefined;
-  await compareMonth({ year: 2026, month: 11, from: "2026-11-02", to: "2026-11-02" }, PLANNED, ENV, {
+  await compareMonth({ year: 2026, month: 11, from: "2026-11-02", to: "2026-11-02" }, ENV, {
     obtainSessionCookie: async () => "SAP_SESSIONID_L54_100=COOKIE",
     createClient: (config) => {
       created = config;
@@ -139,7 +154,6 @@ test("reads with GET only", async () => {
 
   const comparison = await compareMonth(
     { year: 2026, month: 11, from: "2026-11-02", to: "2026-11-02" },
-    PLANNED,
     ENV,
     {
       obtainSessionCookie: async () => "COOKIE",
@@ -151,7 +165,7 @@ test("reads with GET only", async () => {
   assert.equal(calls[0]?.method, "GET");
   assert.equal(calls[0]?.headers.cookie, "COOKIE");
   assert.equal(comparison.recordedHours, "8");
-  assert.equal(comparison.recordedEntries, 1);
+  assert.equal(comparison.recordedDays, 1);
 });
 
 test("takes the employee from the month's first entry", async () => {
@@ -244,20 +258,28 @@ test("falls back to monthly probes when the range is rejected", async () => {
   assert.deepEqual(dayCalls, ["2026-10-31"]);
 });
 
-test("renders recorded and planned totals", () => {
+test("renders recorded and insert totals as days", () => {
   const text = renderComparison(
-    {
-      recordedHours: "4",
-      recordedEntries: 1,
-      plannedHours: "16",
-      plannedEntries: 8,
-      recordedDates: [],
-    },
+    { recordedHours: "4", recordedDays: 1, recordedDates: ["2026-11-04"] },
+    { hours: "16", days: 8 },
     { color: false },
   );
 
   assert.equal(
     text,
-    ["SAP recorded: 4 h across 1 entry", "Import would insert: 16 h across 8 entries"].join("\n"),
+    ["SAP recorded: 4 h across 1 day", "Import would insert: 16 h across 8 days"].join("\n"),
+  );
+});
+
+test("renders the sample month without counting recorded hours as inserts", () => {
+  const text = renderComparison(
+    { recordedHours: "7", recordedDays: 1, recordedDates: ["2026-11-02"] },
+    { hours: "152", days: 19 },
+    { color: false },
+  );
+
+  assert.equal(
+    text,
+    ["SAP recorded: 7 h across 1 day", "Import would insert: 152 h across 19 days"].join("\n"),
   );
 });

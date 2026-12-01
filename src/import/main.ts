@@ -26,6 +26,7 @@ import {
   renderComparison,
   SapAssignmentError,
   SapEmployeeError,
+  type InsertTotals,
   type PlannedTotals,
 } from "./sap-compare.ts";
 import { openMonthSap, type AssignmentCandidate, type MonthSap } from "./sap-month.ts";
@@ -204,7 +205,7 @@ async function chooseSubmit(
   }
 
   if (existing.length === 0) {
-    const word = saved.length === 1 ? "entry" : "entries";
+    const word = saved.length === 1 ? "day" : "days";
     const selected = await ui.select({
       message: `Submit the ${saved.length} saved ${word} for approval?`,
       options: [
@@ -228,7 +229,7 @@ async function chooseSubmit(
     {
       value: "whole",
       label:
-        `Submit the whole month: ${whole.length} ${whole.length === 1 ? "entry" : "entries"}` +
+        `Submit the whole month: ${whole.length} ${whole.length === 1 ? "day" : "days"}` +
         ` · ${totalTargetHours(whole)} h`,
     },
   ];
@@ -236,7 +237,7 @@ async function chooseSubmit(
     options.push({
       value: "saved",
       label:
-        `Submit only the ${saved.length} ${saved.length === 1 ? "entry" : "entries"}` +
+        `Submit only the ${saved.length} ${saved.length === 1 ? "day" : "days"}` +
         ` saved just now · ${totalTargetHours(saved)} h`,
     });
   }
@@ -244,9 +245,10 @@ async function chooseSubmit(
 
   const selected = await ui.select({
     message:
-      `${existing.length} ${existing.length === 1 ? "entry" : "entries"}` +
-      ` (${totalTargetHours(existing)} h) in ${monthLabel} were saved before this run` +
-      " and are not submitted.",
+      `${existing.length} ${existing.length === 1 ? "day" : "days"}` +
+      ` (${totalTargetHours(existing)} h) in ${monthLabel}` +
+      ` ${existing.length === 1 ? "was" : "were"} saved before this run` +
+      ` and ${existing.length === 1 ? "is" : "are"} not submitted.`,
     options,
     initialValue: "keep",
   });
@@ -387,7 +389,6 @@ export async function runImport(
 
   const planned: PlannedTotals = {
     hours: preview.totalHours,
-    entries: preview.entryCount,
   };
   const openSap =
     deps.openSap ?? ((target: MonthRange, totals: PlannedTotals) => openMonthSap(target, totals, process.env));
@@ -401,9 +402,17 @@ export async function runImport(
     reportSapError(error, ui);
     return EXIT_ERROR;
   }
-  sapSpinner.stop(`Read ${sap.comparison.recordedEntries} SAP entries.`);
+  const plan = planApply(preview.days, sap.comparison.recordedDates);
+  const insert: InsertTotals = {
+    hours: totalHoursOf(plan.writes),
+    days: plan.writes.length,
+  };
 
-  write(`${renderComparison(sap.comparison, { color: Boolean(process.stdout.isTTY) })}\n\n`);
+  sapSpinner.stop(
+    `Read ${sap.comparison.recordedDays} SAP ${sap.comparison.recordedDays === 1 ? "day" : "days"}.`,
+  );
+
+  write(`${renderComparison(sap.comparison, insert, { color: Boolean(process.stdout.isTTY) })}\n\n`);
 
   let action: ImportAction;
   if (options.dryRun === true) {
@@ -414,7 +423,7 @@ export async function runImport(
     const selected = await ui.select({
       message: "Save all hours to SAP?",
       options: [
-        { value: "save", label: `Save ${preview.totalHours} h to SAP` },
+        { value: "save", label: `Save ${insert.hours} h to SAP` },
         { value: "semi-dry-run", label: "Semi-dry run (save only the first day)" },
         { value: "dry-run", label: "Dry run (change nothing)" },
         { value: "cancel", label: "Cancel" },
@@ -434,7 +443,6 @@ export async function runImport(
           : "dry-run";
   }
 
-  const plan = planApply(preview.days, sap.comparison.recordedDates);
   if (plan.invalid.length > 0) {
     for (const day of plan.invalid) {
       ui.log.error(
@@ -487,6 +495,7 @@ export async function runImport(
             entries: saveResult.created,
             skipped: saveResult.skipped,
             remaining,
+            withoutCounter: saveResult.withoutCounter,
             hours: saveResult.createdHours,
           },
           { color: Boolean(process.stdout.isTTY) },
@@ -498,13 +507,14 @@ export async function runImport(
     }
 
     saveSpinner.stop(
-      `Saved ${saveResult.created.length} ${saveResult.created.length === 1 ? "entry" : "entries"}.`,
+      `Saved ${saveResult.created.length} ${saveResult.created.length === 1 ? "day" : "days"}.`,
     );
     display = {
       action,
       entries: saveResult.created,
       skipped: saveResult.skipped,
       remaining,
+      withoutCounter: saveResult.withoutCounter,
       hours: saveResult.createdHours,
     };
     saved = savedTargets(saveResult.created, saveResult.counters);
@@ -532,7 +542,7 @@ export async function runImport(
         await refreshUnsubmitted(sap, ui, write);
         return EXIT_ERROR;
       }
-      submitSpinner.stop(`Submitted ${submitResult.submitted.length} entries.`);
+      submitSpinner.stop(`Submitted ${submitResult.submitted.length} ${submitResult.submitted.length === 1 ? "day" : "days"}.`);
       submitted = submitResult.submitted;
       const submittedLine = renderSubmit(submitResult, {
         color: Boolean(process.stdout.isTTY),

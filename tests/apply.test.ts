@@ -200,6 +200,44 @@ test("re-reads a day when the batch omits its counter", async () => {
 
   assert.deepEqual(reads, ["2026-11-03"]);
   assert.deepEqual(result.counters, { "2026-11-02": "C1", "2026-11-03": "C2" });
+  assert.deepEqual(result.withoutCounter, []);
+});
+
+test("reads a counter nested under results", async () => {
+  const plan = planApply([day("2026-11-02", "7")], []);
+  let reads = 0;
+
+  const result = await applyPlan(
+    session(
+      async () => [{ status: 201, body: "", data: { d: { results: [{ Counter: "C9" }] } } }],
+      {
+        readEntries: async () => {
+          reads += 1;
+          return [];
+        },
+      },
+    ),
+    plan,
+    ASSIGNMENT,
+  );
+
+  assert.equal(reads, 0);
+  assert.deepEqual(result.counters, { "2026-11-02": "C9" });
+  assert.deepEqual(result.withoutCounter, []);
+});
+
+test("reports a saved day that never resolves a counter", async () => {
+  const plan = planApply([day("2026-11-02", "7"), day("2026-11-03", "9")], []);
+
+  const result = await applyPlan(
+    session(async () => saved(["C1", ""]), { readEntries: async () => [] }),
+    plan,
+    ASSIGNMENT,
+  );
+
+  assert.deepEqual(result.created.map((entry) => entry.date), ["2026-11-02", "2026-11-03"]);
+  assert.deepEqual(result.counters, { "2026-11-02": "C1" });
+  assert.deepEqual(result.withoutCounter.map((entry) => entry.date), ["2026-11-03"]);
 });
 
 test("refuses to save when a day is above 24 h", async () => {
@@ -333,7 +371,7 @@ test("reconciles a matching SAP total", async () => {
   const reconciliation = await reconcileMonth(
     {} as SapMonthSession,
     RANGE,
-    { hours: "8", entries: 1 },
+    { hours: "8" },
     { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "8" } }] },
   );
 
@@ -351,7 +389,7 @@ test("reconciles a shortfall and an overage", async () => {
   const shortfall = await reconcileMonth(
     {} as SapMonthSession,
     RANGE,
-    { hours: "8", entries: 1 },
+    { hours: "8" },
     { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "4" } }] },
   );
   assert.equal(shortfall.difference, "-4");
@@ -360,7 +398,7 @@ test("reconciles a shortfall and an overage", async () => {
   const overage = await reconcileMonth(
     {} as SapMonthSession,
     RANGE,
-    { hours: "8", entries: 1 },
+    { hours: "8" },
     { readEntries: async () => [{ Pernr: "4711", TimeEntryDataFields: { CATSHOURS: "9" } }] },
   );
   assert.equal(overage.difference, "1");
@@ -371,7 +409,7 @@ test("reports status-10 entries left after the run", async () => {
   const reconciliation = await reconcileMonth(
     {} as SapMonthSession,
     RANGE,
-    { hours: "8", entries: 1 },
+    { hours: "8" },
     {
       readEntries: async () => [
         { Pernr: "4711", Status: "10", TimeEntryDataFields: { CATSHOURS: "4" } },
@@ -391,7 +429,7 @@ test("reports a rejected reconciliation read", async () => {
       reconcileMonth(
         {} as SapMonthSession,
         RANGE,
-        { hours: "8", entries: 1 },
+        { hours: "8" },
         {
           readEntries: async () => {
             throw new SapRequestError(500, "boom");
@@ -416,10 +454,33 @@ test("renders a saved block with saved and skipped days", () => {
   assert.equal(
     text,
     [
-      "Saved 1 entry \u00B7 7 h",
+      "Saved 1 day \u00B7 7 h",
       "  Mon 02 Nov \u00B7 7 h",
       "Skipped 1 day already recorded in SAP \u00B7 2 h",
       "  Tue 03 Nov \u00B7 2 h",
+    ].join("\n"),
+  );
+});
+
+test("renders a saved day that cannot be submitted", () => {
+  const text = renderApply(
+    {
+      action: "save",
+      entries: [day("2026-11-02", "7")],
+      skipped: [],
+      withoutCounter: [day("2026-11-03", "9")],
+      hours: "7",
+    },
+    { color: false },
+  );
+
+  assert.equal(
+    text,
+    [
+      "Saved 1 day \u00B7 7 h",
+      "  Mon 02 Nov \u00B7 7 h",
+      "Cannot submit 1 day without an SAP counter \u00B7 9 h",
+      "  Tue 03 Nov \u00B7 9 h",
     ].join("\n"),
   );
 });
@@ -436,7 +497,7 @@ test("renders a dry run without claiming a save", () => {
   );
 
   assert.match(text, /^Dry run: nothing was saved to SAP\./);
-  assert.match(text, /Would save 2 entries \u00B7 15 h/);
+  assert.match(text, /Would save 2 days \u00B7 15 h/);
 });
 
 test("renders a semi-dry run with the saved day and the remaining days", () => {
@@ -455,7 +516,7 @@ test("renders a semi-dry run with the saved day and the remaining days", () => {
     text,
     [
       "Semi-dry run: only the first day was saved.",
-      "Saved 1 entry \u00B7 7 h",
+      "Saved 1 day \u00B7 7 h",
       "  Mon 02 Nov \u00B7 7 h",
       "Skipped 1 day already recorded in SAP \u00B7 2 h",
       "  Tue 03 Nov \u00B7 2 h",
@@ -481,7 +542,7 @@ test("renders an all-skipped semi-dry run without claiming a save", () => {
     text,
     [
       "Semi-dry run: nothing was saved to SAP.",
-      "No entries to save.",
+      "No days to save.",
       "Skipped 1 day already recorded in SAP \u00B7 7 h",
       "  Mon 02 Nov \u00B7 7 h",
     ].join("\n"),
@@ -502,7 +563,7 @@ test("renders an all-skipped save", () => {
   assert.equal(
     text,
     [
-      "No entries to save.",
+      "No days to save.",
       "Skipped 1 day already recorded in SAP \u00B7 7 h",
       "  Mon 02 Nov \u00B7 7 h",
     ].join("\n"),
@@ -520,7 +581,7 @@ test("renders a submitted batch and the unsubmitted warning", () => {
       },
       { color: false },
     ),
-    "Submitted 2 entries \u00B7 15 h",
+    "Submitted 2 days \u00B7 15 h",
   );
 
   assert.equal(
@@ -528,7 +589,7 @@ test("renders a submitted batch and the unsubmitted warning", () => {
       { unsubmittedEntries: 2, unsubmittedHours: "8" },
       { color: false },
     ),
-    "Still saved, not submitted: 2 entries \u00B7 8 h",
+    "Still saved, not submitted: 2 days \u00B7 8 h",
   );
   assert.equal(
     renderUnsubmitted({ unsubmittedEntries: 0, unsubmittedHours: "0" }, { color: false }),

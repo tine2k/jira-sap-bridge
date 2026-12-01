@@ -82,7 +82,7 @@ export async function openMonthSap(
         );
 
   return {
-    comparison: comparisonFromEntries(byDate, planned),
+    comparison: comparisonFromEntries(byDate),
     employeeId: employeeId === "" ? undefined : employeeId,
     assignments: items.map(toAssignmentCandidate),
     unsubmittedBefore: unsubmittedTargets(byDate),

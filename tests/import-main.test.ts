@@ -28,9 +28,7 @@ type SelectOptions = {
 
 const COMPARISON: SapComparison = {
   recordedHours: "4",
-  recordedEntries: 1,
-  plannedHours: "16",
-  plannedEntries: 8,
+  recordedDays: 1,
   recordedDates: [],
 };
 
@@ -94,7 +92,7 @@ function fakeUi(
     }
     if (
       options.message?.includes("Submit the") ||
-      options.message?.includes("were saved before this run")
+      options.message?.includes("saved before this run")
     ) {
       return submitChoice;
     }
@@ -137,6 +135,7 @@ function fakeSap(overrides: Partial<MonthSap> = {}) {
     created: plan.writes,
     skipped: plan.skipped,
     createdHours: totalHoursOf(plan.writes),
+    withoutCounter: [],
     counters: Object.fromEntries(
       plan.writes.map((entry, index) => [entry.date, `C${index + 1}`]),
     ),
@@ -381,9 +380,29 @@ test("a confirmed comparison prints recorded and planned hours, then cancelling 
 
   assert.equal(code, EXIT_OK);
   assert.equal(written.length, 2);
-  assert.match(written[1] ?? "", /SAP recorded: 4 h across 1 entry/);
-  assert.match(written[1] ?? "", /Import would insert: 16 h across 8 entries/);
+  assert.match(written[1] ?? "", /SAP recorded: 4 h across 1 day/);
+  assert.match(written[1] ?? "", /Import would insert: 16 h across 2 days/);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Nothing was saved to SAP."]);
+});
+
+test("the comparison and save prompt exclude days already recorded in SAP", async () => {
+  const written: string[] = [];
+  const { ui, select } = fakeUi([true, true], "dry-run");
+  const { sap } = fakeSap({
+    comparison: { ...COMPARISON, recordedDates: ["2026-11-02"] },
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.match(written[1] ?? "", /SAP recorded: 4 h across 1 day/);
+  assert.match(written[1] ?? "", /Import would insert: 9 h across 1 day/);
+  const options = select.mock.calls[0]?.arguments[0]?.options ?? [];
+  assert.ok(options.some((option) => option.label === "Save 9 h to SAP"));
 });
 
 test("a month without SAP entries reports zero recorded hours", async () => {
@@ -397,17 +416,15 @@ test("a month without SAP entries reports zero recorded hours", async () => {
       fakeSap({
         comparison: {
           recordedHours: "0",
-          recordedEntries: 0,
-          plannedHours: "16",
-          plannedEntries: 8,
+          recordedDays: 0,
           recordedDates: [],
         },
       }).sap,
   });
 
   assert.equal(code, EXIT_OK);
-  assert.match(written[1] ?? "", /SAP recorded: 0 h across 0 entries/);
-  assert.match(written[1] ?? "", /Import would insert: 16 h across 8 entries/);
+  assert.match(written[1] ?? "", /SAP recorded: 0 h across 0 days/);
+  assert.match(written[1] ?? "", /Import would insert: 16 h across 2 days/);
 });
 
 test("applying writes every missing day and reconciles the total", async () => {
@@ -426,7 +443,7 @@ test("applying writes every missing day and reconciles the total", async () => {
   const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
   assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02", "2026-11-03"]);
   assert.equal(reconcile.mock.callCount(), 1);
-  assert.match(written[2] ?? "", /Saved 2 entries \u00B7 16 h/);
+  assert.match(written[2] ?? "", /Saved 2 days \u00B7 16 h/);
   assert.match(written[3] ?? "", /SAP total: 16 h/);
   assert.match(written[3] ?? "", /Preview total: 16 h/);
   assert.match(written[3] ?? "", /Totals match/);
@@ -465,7 +482,7 @@ test("dry run from the prompt plans entries without writing", async () => {
   assert.equal(code, EXIT_OK);
   assert.equal(apply.mock.callCount(), 0);
   assert.match(written[2] ?? "", /Dry run: nothing was saved to SAP/);
-  assert.match(written[2] ?? "", /Would save 2 entries \u00B7 16 h/);
+  assert.match(written[2] ?? "", /Would save 2 days \u00B7 16 h/);
   assert.equal(reconcile.mock.callCount(), 1);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
     "Dry run complete. Nothing was saved to SAP.",
@@ -510,7 +527,7 @@ test("semi-dry run from the prompt writes only the first eligible day", async ()
   assert.deepEqual(plan.writes.map((day) => day.date), ["2026-11-02"]);
   assert.deepEqual(plan.skipped, []);
   assert.match(written[2] ?? "", /Semi-dry run: only the first day was saved/);
-  assert.match(written[2] ?? "", /Saved 1 entry \u00B7 7 h/);
+  assert.match(written[2] ?? "", /Saved 1 day \u00B7 7 h/);
   assert.match(written[2] ?? "", /Not saved 1 day \u00B7 9 h/);
   assert.equal(reconcile.mock.callCount(), 1);
   assert.equal(plannedHours, "16");
@@ -554,7 +571,7 @@ test("semi-dry run writes nothing when every day is recorded", async () => {
   const plan = apply.mock.calls[0]?.arguments[0] as ApplyPlan;
   assert.deepEqual(plan.writes, []);
   assert.match(written[2] ?? "", /Semi-dry run: nothing was saved to SAP/);
-  assert.match(written[2] ?? "", /No entries to save/);
+  assert.match(written[2] ?? "", /No days to save/);
   assert.match(written[2] ?? "", /Skipped 2 days already recorded in SAP/);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
     "Semi-dry run complete. Nothing was saved to SAP.",
@@ -587,6 +604,7 @@ test("a rejected semi-dry write reports every day as unwritten", async () => {
       created: [],
       skipped: [],
       createdHours: "0",
+      withoutCounter: [],
       counters: {},
       error: new SapRequestError(500, "boom"),
     })),
@@ -649,6 +667,7 @@ test("a rejected write reports what was created and skips reconciliation", async
       created: [],
       skipped: [],
       createdHours: "0",
+      withoutCounter: [],
       counters: {},
       error: new SapRequestError(500, "boom"),
     })),
@@ -840,11 +859,41 @@ test("submits the entries saved by the run when the user chooses submit", async 
   assert.equal(submit.mock.callCount(), 1);
   const targets = submit.mock.calls[0]?.arguments[0] as SubmitTarget[];
   assert.deepEqual(targets.map((target) => target.counter), ["C1", "C2"]);
-  assert.ok(written.some((text) => /Submitted 2 entries \u00B7 16 h/.test(text)));
+  assert.ok(written.some((text) => /Submitted 2 days \u00B7 16 h/.test(text)));
   assert.equal(reconcile.mock.callCount(), 1);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
     "Saved and submitted the hours to SAP.",
   ]);
+});
+
+test("reports a saved day without a counter instead of shrinking the submit total", async () => {
+  const written: string[] = [];
+  const { ui, select } = fakeUi([true, true], "save", "0", "keep");
+  const { sap } = fakeSap({
+    apply: mock.fn(async (plan: ApplyPlan) => ({
+      created: plan.writes,
+      skipped: plan.skipped,
+      createdHours: totalHoursOf(plan.writes),
+      withoutCounter: plan.writes.filter((day) => day.date === "2026-11-03"),
+      counters: Object.fromEntries(
+        plan.writes
+          .filter((day) => day.date !== "2026-11-03")
+          .map((day) => [day.date, "C1"]),
+      ),
+    })),
+  });
+
+  const code = await runImport(TODAY, ui, (text) => written.push(text), {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.match(written[2] ?? "", /Saved 2 days \u00B7 16 h/);
+  assert.match(written[2] ?? "", /Cannot submit 1 day without an SAP counter \u00B7 9 h/);
+  const options = select.mock.calls[1]?.arguments[0]?.options ?? [];
+  assert.ok(options.some((option) => option.label === "Submit 1 day \u00B7 7 h"));
 });
 
 test("offers the whole month when earlier entries are still saved", async () => {
@@ -873,16 +922,42 @@ test("offers the whole month when earlier entries are still saved", async () => 
   assert.deepEqual(
     submitOptions.map((option) => option.label),
     [
-      "Submit the whole month: 3 entries \u00B7 24 h",
-      "Submit only the 2 entries saved just now \u00B7 16 h",
+      "Submit the whole month: 3 days \u00B7 24 h",
+      "Submit only the 2 days saved just now \u00B7 16 h",
       "Keep them saved",
     ],
+  );
+  assert.match(
+    String(select.mock.calls[1]?.arguments[0]?.message),
+    /1 day \(8 h\) in November 2026 was saved before this run and is not submitted\./,
   );
   const targets = submit.mock.calls[0]?.arguments[0] as SubmitTarget[];
   assert.deepEqual(targets.map((target) => target.counter), ["C1", "C2", "C0"]);
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, [
     "Saved and submitted the hours to SAP.",
   ]);
+});
+
+test("uses the plural form for several days saved before the run", async () => {
+  const { ui, select } = fakeUi([true, true], "save", "0", "keep");
+  const { sap } = fakeSap({
+    unsubmittedBefore: [
+      { counter: "C0", date: "2026-11-01", hours: "8", minutes: 480, source: "existing" },
+      { counter: "C9", date: "2026-11-04", hours: "4", minutes: 240, source: "existing" },
+    ],
+  });
+
+  const code = await runImport(TODAY, ui, () => {}, {
+    fetchIdentity: fakeIdentity(),
+    fetchWorklogs: fakeRead(),
+    openSap: async () => sap,
+  });
+
+  assert.equal(code, EXIT_OK);
+  assert.match(
+    String(select.mock.calls[1]?.arguments[0]?.message),
+    /2 days \(12 h\) in November 2026 were saved before this run and are not submitted\./,
+  );
 });
 
 test("keeps entries saved and warns about remaining status-10 entries", async () => {
@@ -905,7 +980,7 @@ test("keeps entries saved and warns about remaining status-10 entries", async ()
   assert.equal(code, EXIT_OK);
   assert.equal(submit.mock.callCount(), 0);
   assert.ok(
-    written.some((text) => /Still saved, not submitted: 2 entries \u00B7 16 h/.test(text)),
+    written.some((text) => /Still saved, not submitted: 2 days \u00B7 16 h/.test(text)),
   );
   assert.deepEqual(outro.mock.calls.at(-1)?.arguments, ["Saved the hours to SAP."]);
 });
@@ -951,7 +1026,7 @@ test("reports a rejected submit batch and warns about the unsent entries", async
   assert.equal(reconcileMock.mock.callCount(), 1);
   assert.ok(log.error.mock.calls.some((call) => /HTTP 500/.test(String(call.arguments[0]))));
   assert.ok(
-    written.some((text) => /Still saved, not submitted: 2 entries \u00B7 16 h/.test(text)),
+    written.some((text) => /Still saved, not submitted: 2 days \u00B7 16 h/.test(text)),
   );
 });
 
@@ -974,7 +1049,7 @@ test("warns about earlier unsubmitted entries during a dry run", async () => {
 
   assert.equal(code, EXIT_OK);
   assert.ok(
-    written.some((text) => /Still saved, not submitted: 1 entry \u00B7 8 h/.test(text)),
+    written.some((text) => /Still saved, not submitted: 1 day \u00B7 8 h/.test(text)),
   );
 });
 
@@ -985,6 +1060,7 @@ test("warns after a rejected save when the gateway kept entries", async () => {
     created: [],
     skipped: [],
     createdHours: "0",
+    withoutCounter: [],
     counters: {},
     error: new SapRequestError(500, "boom"),
   }));
@@ -1004,7 +1080,7 @@ test("warns after a rejected save when the gateway kept entries", async () => {
   assert.equal(code, EXIT_ERROR);
   assert.equal(reconcileMock.mock.callCount(), 1);
   assert.ok(
-    written.some((text) => /Still saved, not submitted: 1 entry \u00B7 7 h/.test(text)),
+    written.some((text) => /Still saved, not submitted: 1 day \u00B7 7 h/.test(text)),
   );
 });
 
